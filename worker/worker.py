@@ -67,7 +67,7 @@ SINGLE_MAX = 80 * 1024 * 1024
 MAX_MB = 32          # full version, about 2 million splats
 LITE_MAX = 600_000   # light version
 SPLAT = re.compile(r"\.ply$", re.I)
-CAMERA_FILES = {"images.bin", "images.txt", "cameras.bin", "cameras.txt", "points3D.bin", "points3D.txt", "scene_transform.json"}
+CAMERA_FILES = {"images.bin", "images.txt", "cameras.bin", "cameras.txt", "points3D.bin", "points3D.txt", "gauge.txt", "scene_transform.json"}
 VIDEO = re.compile(r"\.(osv|insv|360|mp4|mov|m4v|mkv|avi|lrv)$", re.I)
 PHOTO = re.compile(r"\.(jpe?g|png|tiff?|heic|dng|webp)$", re.I)
 # Share of the whole job each step stands for, for one progress bar.
@@ -451,6 +451,13 @@ def process(job: dict, rep: Reporter) -> dict:
             pre = "" if len(videos) == 1 else f"v{i}-"
             if f"{pre}cam0" in lenses and f"{pre}cam1" in lenses:
                 args += ["--rig", f"dual-fisheye={pre}cam0,{pre}cam1"]
+        # The video's motion sensor tells the reconstruction which way is up and how big a metre is (Studio does
+        # the same through its manifest). Without it the model comes out in an arbitrary frame: a tour once
+        # came out upside down with the camera "0.59 m above the floor". Frames keep their source index as name.
+        if len(videos) == 1 and not photos:
+            args += ["--telemetry", str(videos[0])]
+        elif videos:
+            rep.log("  several videos (or photos too): the motion sensor is not used; up and scale come from the pictures")
         if lenses and not photos:
             args += ["--camera-model", "thin-prism-fisheye"]
         else:

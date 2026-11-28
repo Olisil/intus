@@ -86,6 +86,14 @@ def read_images_bin(path: Path):
     return out
 
 
+def read_gauge(sparse: Path) -> dict:
+    """gauge.txt from spirula sfm says what the model's frame means, e.g. `oriented 1`, `metric 1`, `up sensors`."""
+    f = sparse / "gauge.txt"
+    if not f.exists():
+        return {}
+    return dict(l.split(None, 1) for l in f.read_text().splitlines() if l.strip() and not l.startswith("#") and len(l.split(None, 1)) == 2)
+
+
 def read_images_txt(path: Path):
     out = []
     lines = [l for l in path.read_text().splitlines() if l and not l.startswith("#")]
@@ -647,7 +655,12 @@ def main():
         # A handheld 360 camera is held upright, so the image "down" of the frames points at the
         # floor. This works for any number of storeys (floor/ceiling heuristics get fooled there).
         mdown = downs.mean(0)
-        if np.linalg.norm(mdown) > 0.4:
+        gauge = read_gauge(sparse)
+        if gauge.get("oriented") == "1" and gauge.get("up") == "sensors":
+            # spirula sfm levelled the model with the camera's motion sensor: +Z is up, to a fraction of a degree
+            up = np.array([0.0, 0.0, 1.0])
+            how = "the camera's motion sensor (gauge.txt)" + ("" if mdown @ -up > 0 else "; note: the camera was mostly held upside down or sideways")
+        elif np.linalg.norm(mdown) > 0.4:
             up = -mdown / np.linalg.norm(mdown)
             how = f"camera orientation ({100 * np.mean(downs @ -up > 0.5):.0f}% of frames agree)"
         else:  # fallback: flattest direction of the path, sign from floor-vs-ceiling distance
@@ -655,9 +668,13 @@ def main():
             up = evecs[:, 0]
             h, w = column_heights(xyz[solid], opacity[solid], path_pts, up)
             fl, _ = peak(h, w, -2.6, -0.4); ce, _ = peak(h, w, 0.15, 2.0)
-            if fl is not None and ce is not None and abs(ce) > abs(fl):
+            if np.linalg.norm(mdown) > 0.1:
+                # the camera was turned about a lot, but on the whole its "down" still leans towards the floor
+                if mdown @ up > 0:
+                    up = -up
+            elif fl is not None and ce is not None and abs(ce) > abs(fl):
                 up = -up
-            how = "path shape (camera orientation unclear)"
+            how = "path shape (camera orientation unclear; check in the viewer that the tour is the right way up)"
         k = int(np.argmax(np.abs(up)))
         axis = np.zeros(3); axis[k] = np.sign(up[k])
         if math.degrees(math.acos(min(1.0, abs(up @ axis)))) < 12:
