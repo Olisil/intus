@@ -210,7 +210,7 @@ async function main() {
   document.documentElement.lang = STRINGS[lang] ? lang : 'en';
   // a tour can have a last day (set in Intus admin, "expires": "2026-12-31"); after it the link only says so
   if (tour.expires && new Date().toLocaleDateString('sv-SE') > String(tour.expires).slice(0, 10)) {
-    throw Object.assign(new Error(T.expired), { plain: true });
+    throw Object.assign(new Error(T.expired), { plain: true, title: tour.title });
   }
   document.title = tour.title;
   $('title').textContent = tour.title;
@@ -888,5 +888,6 @@ main().catch((e) => {
   $('intro').classList.add('hidden');
   $('error').classList.remove('hidden');
   $('errorText').textContent = e.plain ? e.message : `${T.err} ${e.message || e}`;
+  if (e.title) { $('error').querySelector('h1').textContent = e.title; document.title = e.title; }
   window.__tourError = String(e.message || e);
 });
