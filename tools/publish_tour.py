@@ -822,6 +822,13 @@ def main():
             tour_path.append([round(float(v), 3) for v in f]); last = f
     # an earlier version of this tour: lay its frame on this one before keeping what was drawn by hand
     fit, moved = None, False
+    # only what a person set is kept: a start left at the automatic place (the first camera position) and rooms
+    # nobody drew are made new, so nothing is inherited from an earlier automatic guess
+    sp0 = prev.get("spawn") or {}
+    if sp0 and np.allclose(sp0.get("position", [0, 0, 0]), 0, atol=1e-3) and abs(sp0.get("yaw") or 0) < 1e-3:
+        prev.pop("spawn", None)
+    if prev.get("map") and not prev["map"].get("edited") and not a.no_map:
+        prev.pop("map", None)
     if prev.get("path") and (prev.get("map") or prev.get("spawn")):
         fit = fit_frames(prev["path"], tour_path)
         if fit and fit[2] <= 0.35:
