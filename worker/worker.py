@@ -547,6 +547,20 @@ def publish(job: dict, rep: Reporter, files: list[Path], splats: list[Path], ori
     return build_and_upload(job, rep, splat, sparse, site, t0)
 
 
+def publish_options(s: dict) -> list:
+    """The less common choices from Intus admin's "More settings" (the same ones intus studio had under Advanced)."""
+    out = []
+    if s.get("up") in ("+x", "-x", "+y", "-y", "+z", "-z"):
+        out.append(f"--up={s['up']}")
+    if s.get("collision") is False:
+        out.append("--no-collision")
+    if s.get("freshRooms"):
+        out.append("--fresh-rooms")
+    if s.get("maxSize"):
+        out.append(f"--max-size={float(s['maxSize'])}")
+    return out
+
+
 def build_and_upload(job: dict, rep: Reporter, splat: Path, sparse: Path, site: Path, t0: float) -> dict:
     s, tour = job["settings"], job["tour"]
     # 3. the walkable tour; an earlier tour.json keeps its rooms and hand edits
@@ -558,7 +572,7 @@ def build_and_upload(job: dict, rep: Reporter, splat: Path, sparse: Path, site: 
         (tour_dir / "tour.json").write_bytes(r.content)
     run([sys.executable, "-u", str(TOOLS / "publish_tour.py"), f"--splat={splat}", f"--sparse={sparse}", f"--name={tour['id']}",
          f"--title={tour['title']}", f"--subtitle={tour['subtitle']}", f"--eyebrow={tour['eyebrow']}", f"--lang={tour['lang']}",
-         f"--site={site}", f"--max-mb={s.get('maxMb', MAX_MB)}", f"--thin={s.get('thin', 'uniform')}", f"--lite-max={int(s.get('liteMax', LITE_MAX))}", f"--lite={s['lite']}", f"--crop={s['crop']}", f"--eye-height={s['eyeHeight']}"], rep)
+         f"--site={site}", f"--max-mb={s.get('maxMb', MAX_MB)}", f"--thin={s.get('thin', 'uniform')}", f"--lite-max={int(s.get('liteMax', LITE_MAX))}", f"--lite={s['lite']}", f"--crop={s['crop']}", f"--eye-height={s['eyeHeight']}", *publish_options(s)], rep)
     rep.check()
 
     # 4. publish: tour.json last, so the tour only changes once its files are in place

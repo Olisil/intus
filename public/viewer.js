@@ -40,7 +40,7 @@ const STRINGS = {
     heatWalk: 'Walked', heatLook: 'Looked at', heatAll: 'All',
     gyro: 'Look around by moving your phone', gyroOn: 'Move your phone to look around', gyroOff: 'Drag to look around',
     gyroNone: "This phone doesn't report how it's turned", gyroDenied: 'Motion access was not allowed',
-    err: 'The tour files could not be loaded.', start: 'Start', goTo: 'Go to', floor: 'Floor', wholeHouse: 'Whole house',
+    err: 'The tour files could not be loaded.', expired: 'This tour is no longer available.', start: 'Start', goTo: 'Go to', floor: 'Floor', wholeHouse: 'Whole house',
     mapHint: 'Click a room to go there · drag to turn the house', mapHintTouch: 'Tap a room to go there',
     quality: 'Quality', qAuto: 'Auto', qHigh: 'High', qLight: 'Light', mb: 'MB',
     tools: 'Tools', measureKeyShort: 'Space', fullscreen: 'Full screen (F)', fullscreenExit: 'Exit full screen (F)', close: 'Close',
@@ -59,7 +59,7 @@ const STRINGS = {
     heatWalk: 'Gick', heatLook: 'Tittade på', heatAll: 'Allt',
     gyro: 'Titta runt genom att röra telefonen', gyroOn: 'Rör telefonen för att se dig omkring', gyroOff: 'Dra för att se dig omkring',
     gyroNone: 'Telefonen rapporterar inte hur den vrids', gyroDenied: 'Åtkomst till rörelse tilläts inte',
-    err: 'Visningens filer kunde inte laddas.', start: 'Start', goTo: 'Gå till', floor: 'Våning', wholeHouse: 'Hela huset',
+    err: 'Visningens filer kunde inte laddas.', expired: 'Den här visningen är inte längre tillgänglig.', start: 'Start', goTo: 'Gå till', floor: 'Våning', wholeHouse: 'Hela huset',
     mapHint: 'Klicka på ett rum för att gå dit · dra för att vrida huset', mapHintTouch: 'Tryck på ett rum för att gå dit',
     quality: 'Kvalitet', qAuto: 'Auto', qHigh: 'Hög', qLight: 'Lätt', mb: 'MB',
     tools: 'Verktyg', measureKeyShort: 'Mellanslag', fullscreen: 'Helskärm (F)', fullscreenExit: 'Lämna helskärm (F)', close: 'Stäng',
@@ -208,6 +208,10 @@ async function main() {
   const lang = qs.get('lang') || tour.lang || (navigator.language || 'en').slice(0, 2);
   T = STRINGS[lang] || STRINGS.en;
   document.documentElement.lang = STRINGS[lang] ? lang : 'en';
+  // a tour can have a last day (set in Intus admin, "expires": "2026-12-31"); after it the link only says so
+  if (tour.expires && new Date().toLocaleDateString('sv-SE') > String(tour.expires).slice(0, 10)) {
+    throw Object.assign(new Error(T.expired), { plain: true });
+  }
   document.title = tour.title;
   $('title').textContent = tour.title;
   $('eyebrow').textContent = tour.eyebrow || '';
@@ -883,6 +887,6 @@ main().catch((e) => {
   console.error(e);
   $('intro').classList.add('hidden');
   $('error').classList.remove('hidden');
-  $('errorText').textContent = `${T.err} ${e.message || e}`;
+  $('errorText').textContent = e.plain ? e.message : `${T.err} ${e.message || e}`;
   window.__tourError = String(e.message || e);
 });
