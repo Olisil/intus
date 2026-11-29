@@ -1,0 +1,13 @@
+// The tour viewer at viztus.com: the built site (astro build → dist) served as static files from Cloudflare.
+// Deployed by the "Tour viewer" job in github.com/Olisil/ziffer (.github/workflows/cloudflare.yml), which has the account's keys.
+// (Kept out of the repository root so the Webflow Cloud build of the same code does not pick it up.)
+{
+  "name": "viztus-viewer",
+  "compatibility_date": "2026-11-01",
+  "assets": { "directory": "../dist" },
+  "workers_dev": false,
+  "routes": [
+    { "pattern": "viztus.com", "custom_domain": true },
+    { "pattern": "www.viztus.com", "custom_domain": true }
+  ]
+}
