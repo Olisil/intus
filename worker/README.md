@@ -21,7 +21,7 @@ Grounding DINO Tiny weights (both Apache-2.0), and `@playcanvas/splat-transform`
 
 ## Run on the GPU cloud (RunPod serverless, EU)
 1. New serverless endpoint from the image, in an EU region, 24 GB+ GPU (e.g. L4 / A5000 / 4090), container disk ~80 GB.
-2. Environment: `INTUS_WORKER_KEY`, `INTUS_API=https://probe-app.oliver-44b.workers.dev/app/api/intus-worker`.
+2. Environment: `INTUS_WORKER_KEY`, `INTUS_API=https://cloud.viztus.com/app/api/intus-worker`.
 3. Max workers 1–2, idle timeout short (it scales to zero between jobs). Execution timeout: 3 hours.
 4. Put the endpoint id on the version under Probe → Admin → Intus, and the RunPod API key as Probe's secret `RUNPOD_API_KEY`.
    From then on, **Start processing** starts a GPU for that job.
