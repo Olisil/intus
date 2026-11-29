@@ -19,7 +19,7 @@ Modes
   (handler.py runs `once` for a GPU-cloud request; see README.md)
 
 Environment
-  INTUS_API          https://probe.nassau.se/app/api/intus-worker
+  INTUS_API          https://probe-app.oliver-44b.workers.dev/app/api/intus-worker
   INTUS_WORKER_KEY   the same value as the secret INTUS_WORKER_KEY on Probe
   SPIRULA_VERSION    e.g. v2026.11.12 (set in the image)
   SPIRULA            path to the spirula binary (default /opt/spirula/spirula)
@@ -51,7 +51,7 @@ HERE = Path(__file__).resolve().parent
 TOOLS = Path(os.environ["INTUS_TOOLS"]) if os.environ.get("INTUS_TOOLS") else HERE.parent / "tools"
 sys.path.insert(0, str(TOOLS))
 import publish_tour as pt  # noqa: E402  (camera and PLY readers for the previews)
-API = os.environ.get("INTUS_API", "https://probe.nassau.se/app/api/intus-worker").rstrip("/")
+API = os.environ.get("INTUS_API", "https://probe-app.oliver-44b.workers.dev/app/api/intus-worker").rstrip("/")
 KEY = os.environ.get("INTUS_WORKER_KEY", "")
 VERSION = os.environ.get("SPIRULA_VERSION", "")
 SPIRULA = os.environ.get("SPIRULA", "/opt/spirula/spirula")
