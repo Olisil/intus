@@ -208,7 +208,7 @@ async function main() {
   const lang = qs.get('lang') || tour.lang || (navigator.language || 'en').slice(0, 2);
   T = STRINGS[lang] || STRINGS.en;
   document.documentElement.lang = STRINGS[lang] ? lang : 'en';
-  // a tour can have a last day (set in Intus admin, "expires": "2026-12-31"); after it the link only says so
+  // a tour can have a last day (set in Viztus Studio, "expires": "2026-12-31"); after it the link only says so
   if (tour.expires && new Date().toLocaleDateString('sv-SE') > String(tour.expires).slice(0, 10)) {
     throw Object.assign(new Error(T.expired), { plain: true, title: tour.title });
   }

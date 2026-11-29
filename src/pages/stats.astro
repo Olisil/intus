@@ -7,6 +7,14 @@ const base = import.meta.env.BASE_URL.replace(/\/?$/, '/');
 <html lang="sv">
 <head>
 <meta charset="utf-8">
+<!-- The viewer lives at viztus.com. Older links (nassau.se/intus?t=...) are sent there with the same tour. -->
+<script is:inline>
+(function () {
+  var h = location.hostname;
+  if (h === 'viztus.com' || h === 'localhost' || /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h) || /\.workers\.dev$/.test(h)) return;
+  location.replace('https://viztus.com/stats' + location.search + location.hash);
+})();
+</script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow, noarchive">
 <base href={base}>
