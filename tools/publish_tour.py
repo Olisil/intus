@@ -585,6 +585,11 @@ def main():
     ap.add_argument("--thin", choices=["uniform", "adaptive"], default="uniform",
                     help="how splats are thinned to fit the size limit: at the same rate everywhere, or more where it shows less")
     ap.add_argument("--no-sog", action="store_true", help="skip SOG compression (write a PLY instead, for testing)")
+    ap.add_argument("--frames", type=Path, help="the dataset's images folder (lens folders inside): 360 spots are made from it")
+    ap.add_argument("--masks", type=Path, help="the dataset's masks folder: the person holding the camera is cut out of the 360 photos")
+    ap.add_argument("--spots-zip", type=Path, help="a spots.zip made by tools/spots.py, for a splat whose frames are not here")
+    ap.add_argument("--spots", choices=["auto", "off"], default="auto", help="360 spots: made when the frames or a spots.zip are given (auto), or never (off)")
+    ap.add_argument("--spot-spacing", type=float, default=1.7, help="metres between 360 spots at least")
     ap.add_argument("--keep", action="store_true", help="keep intermediate files")
     ap.add_argument("--gpu", default="auto",
                     help="where to run SOG compression: auto (graphics card, CPU if that fails), "
@@ -829,12 +834,14 @@ def main():
         prev.pop("spawn", None)
     if prev.get("map") and not prev["map"].get("edited") and not a.no_map:
         prev.pop("map", None)
-    if prev.get("path") and (prev.get("map") or prev.get("spawn")):
+    prev_moved = False
+    if prev.get("path") and (prev.get("map") or prev.get("spawn") or prev.get("spots")):
         fit = fit_frames(prev["path"], tour_path)
         if fit and fit[2] <= 0.35:
             M_, t_, err = fit
             turn = math.degrees(math.atan2(M_[1, 0], M_[0, 0]))
             moved = abs(turn) > 0.3 or np.hypot(*t_) > 0.05
+            prev_moved = moved
             log(f"Earlier tour  its walk matches this one to {err * 100:.0f} cm" + (f"; rooms and start points moved {np.hypot(*t_):.2f} m and turned {turn:+.1f}°" if moved else ""))
             if moved:
                 if prev.get("map"):
@@ -843,6 +850,7 @@ def main():
                     prev["spawn"] = move_start(prev["spawn"], M_, t_)
         else:
             log("Earlier tour  its walk does not match this one" + (f" ({fit[2]:.2f} m apart)" if fit else "") + "; rooms and start points are made new")
+            prev_moved = True
             prev.pop("map", None); prev.pop("spawn", None)
     plan = prev.get("map") if a.no_map else None
     if not a.no_map:
@@ -880,6 +888,31 @@ def main():
         "path": tour_path,
         "created": time.strftime("%Y-%m-%d %H:%M"),
     }
+    # ---- 360 spots: places where the camera stood, each with the photo taken there (tools/spots.py)
+    if a.spots != "off":
+        try:
+            import spots as spot_maker
+            R_tw = (R_out / np.linalg.norm(R_out[0])) @ Rst            # a direction in the cameras' frame -> the tour's
+            world_to_tour = lambda c: to_tour(to_train(np.asarray(c, float)))
+            made = None
+            if a.spots_zip and Path(a.spots_zip).exists():
+                log("360 spots (from spots.zip)")
+                made = spot_maker.from_zip(Path(a.spots_zip), R_tw, world_to_tour, plan, out, cam_height, prev.get("spots"), log)
+            elif a.frames and Path(a.frames).exists():
+                log("360 spots (from the frames)")
+                made = spot_maker.build(sparse, Path(a.frames), Path(a.masks) if a.masks and Path(a.masks).exists() else None,
+                                        R_tw, world_to_tour, plan, out, cam_height, a.spot_spacing, prev.get("spots"), log)
+            if made:
+                tour["spots"] = made
+            elif made is None and prev.get("spots") and not prev_moved:
+                tour["spots"] = prev["spots"]                           # made earlier, and the tour has not moved: they still fit
+                log(f"360 spots     {len(prev['spots'])} kept from the earlier tour")
+        except Exception as e:  # the tour works without them
+            log(f"  ! 360 spots skipped: {e}")
+    for k in ("intro", "spotsOff"):   # set in the studio
+        if k in prev:
+            tour[k] = prev[k]
+
     old = out / "tour.json"
     if prev:  # re-publishing: keep anything edited by hand unless overridden now
         given = {"title": a.title, "eyebrow": a.eyebrow, "subtitle": a.subtitle}

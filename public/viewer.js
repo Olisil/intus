@@ -164,12 +164,14 @@ function makeSpots(pc, app, tour, resolve, T, hooks) {
   let panoTex = null;
   const showTex = (t) => { if (t === panoTex) return; panoTex = t; pm.emissiveMap = t; pm.opacityMap = t; pm.opacityMapChannel = 'a'; };
 
-  // pictures are fetched when you come near a spot, and only a few are kept
+  // pictures are fetched when a spot is on offer, and only a few are kept; phones and the light version get the
+  // smaller picture (texture limits, memory, data)
+  const small = hooks.touch || hooks.light() || (app.graphicsDevice.maxTextureSize || 4096) < 6144;
   const loaded = new Map();
   const load = (s) => {
     let e = loaded.get(s.id);
     if (e) { e.used = performance.now(); return e; }
-    e = { tex: null, used: performance.now(), asset: new pc.Asset(`spot-${s.id}`, 'texture', { url: resolve(s.file) }, { srgb: true, mipmaps: true }) };
+    e = { tex: null, used: performance.now(), asset: new pc.Asset(`spot-${s.id}`, 'texture', { url: resolve(small && s.fileS ? s.fileS : s.file) }, { srgb: true, mipmaps: true }) };
     e.asset.ready(() => { const t = e.asset.resource; t.addressU = pc.ADDRESS_REPEAT; t.addressV = pc.ADDRESS_CLAMP_TO_EDGE; t.anisotropy = 4; e.tex = t; });
     e.asset.on('error', (err) => { console.warn(`360 photo ${s.file} failed to load:`, err); e.failed = true; });
     app.assets.add(e.asset); app.assets.load(e.asset);
@@ -254,11 +256,11 @@ function makeSpots(pc, app, tour, resolve, T, hooks) {
           const ry = (s.floor ?? floorY) + 0.03 - at.y, len = Math.hypot(d, ry) || 1;
           const ang = Math.acos(Math.min(1, (dx * c.forward.x + ry * c.forward.y + dz * c.forward.z) / len));
           if (d > 0.5 && ang < na) { na = ang; aimed = s; }
-          if (d < 2.6) load(s);
         }
         s.see = see; s.d = d;
       }
       target = near || aimed;
+      if (target) load(target);
       for (const s of list) {
         const want = !s.see ? 0 : s === target ? 1 : 0.5 * Math.min(1, Math.max(0, (7 - s.d) / 3));
         s.shown += (want - s.shown) * Math.min(1, dt * 10);
@@ -641,7 +643,7 @@ async function main() {
 
   // ---- 360 spots (optional)
   const spots = makeSpots(pc, app, tour, resolve, T, {
-    touch,
+    touch, light: () => quality === 'light',
     place: (x, y, z) => place(x, y, z, yaw, pitch),
     setEye: (y) => { smoothEye = y; },
   });

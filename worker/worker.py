@@ -507,7 +507,7 @@ def process(job: dict, rep: Reporter) -> dict:
     if not sparse:
         raise RuntimeError("No camera positions (sparse/0) in the dataset")
     send_preview(job, "training", lambda: previews.splat(splat, sparse, read_cams, pt.read_ply, pt.load_scene_transform), rep)
-    return build_and_upload(job, rep, splat, sparse, site, t0)
+    return build_and_upload(job, rep, splat, sparse, site, t0, frames=dataset / "images", masks=dataset / "masks")
 
 
 def run_step(st: dict, base: dict, videos: list[Path], dataset: Path, s: dict, q: dict, rep: Reporter):
@@ -544,7 +544,10 @@ def publish(job: dict, rep: Reporter, files: list[Path], splats: list[Path], ori
     if not (run_dir / "scene_transform.json").exists():
         rep.log("  no scene_transform.json uploaded; assuming the splat is in the cameras' own frame")
     send_preview(job, "tour", lambda: previews.splat(splat, sparse, read_cams, pt.read_ply, pt.load_scene_transform), rep)
-    return build_and_upload(job, rep, splat, sparse, site, t0)
+    zips = [p for p in files if original(p).lower() == "spots.zip" and p.exists()]
+    if zips:
+        rep.log("  spots.zip came with it: the tour gets its 360 spots from that")
+    return build_and_upload(job, rep, splat, sparse, site, t0, spots_zip=zips[0] if zips else None)
 
 
 def publish_options(s: dict) -> list:
@@ -561,8 +564,12 @@ def publish_options(s: dict) -> list:
     return out
 
 
-def build_and_upload(job: dict, rep: Reporter, splat: Path, sparse: Path, site: Path, t0: float) -> dict:
+def build_and_upload(job: dict, rep: Reporter, splat: Path, sparse: Path, site: Path, t0: float,
+                     frames: Path | None = None, masks: Path | None = None, spots_zip: Path | None = None) -> dict:
     s, tour = job["settings"], job["tour"]
+    # 360 spots: from the frames of this run, or from a spots.zip uploaded with a finished splat
+    spots = ([f"--frames={frames}"] if frames and frames.exists() else []) + ([f"--masks={masks}"] if masks and masks.exists() else []) \
+        + ([f"--spots-zip={spots_zip}"] if spots_zip else [])
     # 3. the walkable tour; an earlier tour.json keeps its rooms and hand edits
     rep.set("tour")
     tour_dir = site / "tours" / tour["id"]
@@ -572,7 +579,7 @@ def build_and_upload(job: dict, rep: Reporter, splat: Path, sparse: Path, site: 
         (tour_dir / "tour.json").write_bytes(r.content)
     run([sys.executable, "-u", str(TOOLS / "publish_tour.py"), f"--splat={splat}", f"--sparse={sparse}", f"--name={tour['id']}",
          f"--title={tour['title']}", f"--subtitle={tour['subtitle']}", f"--eyebrow={tour['eyebrow']}", f"--lang={tour['lang']}",
-         f"--site={site}", f"--max-mb={s.get('maxMb', MAX_MB)}", f"--thin={s.get('thin', 'uniform')}", f"--lite-max={int(s.get('liteMax', LITE_MAX))}", f"--lite={s['lite']}", f"--crop={s['crop']}", f"--eye-height={s['eyeHeight']}", *publish_options(s)], rep)
+         f"--site={site}", f"--max-mb={s.get('maxMb', MAX_MB)}", f"--thin={s.get('thin', 'uniform')}", f"--lite-max={int(s.get('liteMax', LITE_MAX))}", f"--lite={s['lite']}", f"--crop={s['crop']}", f"--eye-height={s['eyeHeight']}", *publish_options(s), *spots], rep)
     rep.check()
 
     # 4. publish: tour.json last, so the tour only changes once its files are in place
