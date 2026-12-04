@@ -186,7 +186,7 @@ function makeSpots(pc, app, tour, resolve, T, hooks) {
   // the choice, as a button (works for touch and mouse; E on a keyboard)
   const pill = document.createElement('button');
   pill.id = 'spotPill';
-  pill.style.cssText = 'position:fixed;left:50%;bottom:calc(92px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:6;'
+  pill.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);z-index:7;white-space:nowrap;'
     + 'padding:11px 18px;border-radius:999px;border:1px solid rgba(255,255,255,.35);background:rgba(18,18,20,.72);color:#fff;'
     + 'font:500 14px/1 Inter,system-ui,sans-serif;letter-spacing:.01em;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);'
     + 'cursor:pointer;opacity:0;pointer-events:none;transition:opacity .18s';
