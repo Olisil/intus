@@ -247,24 +247,28 @@ def moments(images: list, cams: dict) -> list:
 def choose(pts: np.ndarray, levels: list, spacing: float, limit: int = 80) -> list:
     """Indices of the moments to make spots of, given their positions in the tour (N, 3) and its storeys
     [{"y", "height"}]: on a storey's floor (not on the stairs), at least `spacing` apart, the steadier frame of
-    its neighbours."""
+    its neighbours. A walk filmed at more than one height gives spots at standing height (1.3 to 2.1 m above the
+    floor) where it has them; lower or higher moments only fill the places that have nothing else."""
     def storey(y):
         for i, l in enumerate(levels):
             if 0.9 <= y - l["y"] <= 2.4:
                 return i
         return None
     lv = [storey(p[1]) for p in pts]
+    standing = [l is not None and 1.3 <= p[1] - levels[l]["y"] <= 2.1 for p, l in zip(pts, lv)]
     step = np.linalg.norm(np.diff(pts, axis=0), axis=1) if len(pts) > 1 else np.zeros(0)
     speed = np.array([np.mean(step[max(0, i - 1):i + 1]) if len(step) else 0 for i in range(len(pts))])
     while True:
         picked = []
-        for i in range(len(pts)):
-            if lv[i] is None:
-                continue
-            near = [j for j in range(max(0, i - 3), min(len(pts), i + 4)) if lv[j] == lv[i] and np.linalg.norm(pts[j] - pts[i]) < 0.35]
-            j = min(near, key=lambda k: speed[k]) if near else i
-            if all(np.linalg.norm(pts[j] - pts[k]) >= spacing for k in picked):
-                picked.append(j)
+        for want in (True, False):
+            for i in range(len(pts)):
+                if lv[i] is None or standing[i] != want:
+                    continue
+                near = [j for j in range(max(0, i - 3), min(len(pts), i + 4))
+                        if lv[j] == lv[i] and standing[j] == want and np.linalg.norm(pts[j] - pts[i]) < 0.35]
+                j = min(near, key=lambda k: speed[k]) if near else i
+                if all(np.linalg.norm(pts[j] - pts[k]) >= spacing for k in picked):
+                    picked.append(j)
         if len(picked) <= limit:
             return [(i, lv[i]) for i in sorted(picked)]
         spacing *= 1.15
