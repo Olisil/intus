@@ -109,7 +109,7 @@ export class TourMap {
     this.current = null;
     this.feet = null; this.yaw = 0;
     this.drag = null; this.userTurn = 0; this.lastInteract = 0;
-    this.accent = '#e8dcc7';
+    this.accent = '#ffffff';
     this.setMap(map);
     this._bind();
   }
@@ -267,20 +267,20 @@ export class TourMap {
         if (isCur || isHover) {
           ctx.beginPath();
           for (const loop of floorPts) { loop.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.closePath(); }
-          ctx.fillStyle = isCur ? 'rgba(232,220,199,0.26)' : 'rgba(232,220,199,0.14)';
+          ctx.fillStyle = isCur ? 'rgba(255,255,255,0.26)' : 'rgba(255,255,255,0.14)';
           ctx.fill('evenodd');
         }
         const strong = isCur || isHover;
         ctx.lineJoin = 'round'; ctx.lineCap = 'round';
         // walls and ceiling: faint wires
-        ctx.strokeStyle = `rgba(244,241,236,${strong ? 0.38 : 0.13})`;
+        ctx.strokeStyle = `rgba(246,246,246,${strong ? 0.38 : 0.13})`;
         ctx.lineWidth = 0.8;
         ctx.beginPath();
         floorPts.forEach((loop, n) => loop.forEach(([x, y], i) => { ctx.moveTo(x, y); ctx.lineTo(...ceilPts[n][i]); }));
         for (const loop of ceilPts) { loop.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.closePath(); }
         ctx.stroke();
         // the floor outline is what matters: strong
-        ctx.strokeStyle = strong ? this.accent : 'rgba(244,241,236,0.85)';
+        ctx.strokeStyle = strong ? this.accent : 'rgba(246,246,246,0.85)';
         ctx.lineWidth = (strong ? 2.8 : 1.8) * k;
         ctx.beginPath();
         for (const loop of floorPts) { loop.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.closePath(); }
@@ -303,8 +303,8 @@ export class TourMap {
       return V.P(x + (fx * c - fz * s) * L, y, z + (fx * s + fz * c) * L, li);
     };
     const g = ctx.createRadialGradient(px, py, 0, px, py, V.s * L);
-    g.addColorStop(0, 'rgba(232,220,199,0.7)');
-    g.addColorStop(1, 'rgba(232,220,199,0)');
+    g.addColorStop(0, 'rgba(255,255,255,0.7)');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
     ctx.fillStyle = g;
     ctx.beginPath();
     ctx.moveTo(px, py);
@@ -337,11 +337,11 @@ export class TourMap {
       if (placed.some((b) => !(box[0] > b[0] + b[2] || box[0] + box[2] < b[0] || box[1] > b[1] + b[3] || box[1] + box[3] < b[1]))) continue;
       placed.push(box);
       const on = r.id === this.hover || r.id === this.current;
-      ctx.fillStyle = on ? 'rgba(232,220,199,0.95)' : 'rgba(18,18,20,0.78)';
+      ctx.fillStyle = on ? 'rgba(255,255,255,0.95)' : 'rgba(18,18,20,0.78)';
       ctx.beginPath();
       ctx.roundRect ? ctx.roundRect(...box, 11) : ctx.rect(...box);
       ctx.fill();
-      ctx.fillStyle = on ? '#141414' : 'rgba(244,241,236,0.92)';
+      ctx.fillStyle = on ? '#141414' : 'rgba(246,246,246,0.92)';
       ctx.fillText(text, px, py + 0.5);
     }
   }

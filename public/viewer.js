@@ -33,8 +33,9 @@ const STRINGS = {
   en: {
     loading: 'Loading', enter: 'Step inside', resume: 'Continue', tapEnter: 'Tap to step inside',
     move: 'Move', look: 'Look around', run: 'Walk faster', reset: 'Back to start', exit: 'Pause', map: 'Map',
-    drag: 'Drag', stick: 'Joystick', hint: 'WASD to walk · mouse to look · Space to measure · Esc to pause',
+    drag: 'Drag', stick: 'Joystick', hint: 'WASD to walk · mouse to look · M to measure · Esc to pause',
     hintTouch: 'Joystick to walk · drag to look', mouse: 'Mouse',
+    spotHere: 'See the 360° photo here', spotGo: 'Go to the 360° spot', spotLeave: 'Back to walking', spotKey: 'E',
     lookShort: 'Look', tilt: 'Tilt phone',
     heat: 'Heat map', heatLogin: 'Sign in on the statistics page to see it.', heatOpenStats: 'Statistics', heatVisits: 'visits',
     heatWalk: 'Walked', heatLook: 'Looked at', heatAll: 'All',
@@ -43,17 +44,18 @@ const STRINGS = {
     err: 'The tour files could not be loaded.', expired: 'This tour is no longer available.', start: 'Start', goTo: 'Go to', floor: 'Floor', wholeHouse: 'Whole house',
     mapHint: 'Click a room to go there · drag to turn the house', mapHintTouch: 'Tap a room to go there',
     quality: 'Quality', qAuto: 'Auto', qHigh: 'High', qLight: 'Light', mb: 'MB',
-    tools: 'Tools', measureKeyShort: 'Space', fullscreen: 'Full screen (F)', fullscreenExit: 'Exit full screen (F)', close: 'Close',
+    tools: 'Tools', measureKeyShort: 'M', fullscreen: 'Full screen (F)', fullscreenExit: 'Exit full screen (F)', close: 'Close',
     fsHelpTitle: 'Full screen', fsHelp: "This browser can't show a web page in full screen. Add the tour to your home screen instead: open the browser's Share menu and choose Add to Home Screen. Opened from there, it fills the whole screen.",
-    measure: 'Measure', measureKey: 'Measure distances (Space)', measureDone: 'Done', measureClear: 'Clear all',
+    measure: 'Measure', measureKey: 'Measure distances (M)', measureDone: 'Done', measureClear: 'Clear all',
     measureEmpty: 'No measurements yet', measureTip: 'Click two points. Hold Shift for a straight line.',
     measureTipTouch: 'Tap two points.', measureFirst: 'Click the first point', measureFirstTouch: 'Tap the first point',
   },
   sv: {
     loading: 'Laddar', enter: 'Kliv in', resume: 'Fortsätt', tapEnter: 'Tryck för att kliva in',
     move: 'Gå', look: 'Se dig omkring', run: 'Gå snabbare', reset: 'Till början', exit: 'Paus', map: 'Karta',
-    drag: 'Dra', stick: 'Styrspak', hint: 'WASD för att gå · musen för att titta · mellanslag för att mäta · Esc för paus',
+    drag: 'Dra', stick: 'Styrspak', hint: 'WASD för att gå · musen för att titta · M för att mäta · Esc för paus',
     hintTouch: 'Styrspak för att gå · dra för att titta', mouse: 'Mus',
+    spotHere: 'Se 360°-fotot här', spotGo: 'Gå till 360°-punkten', spotLeave: 'Tillbaka till fri gång', spotKey: 'E',
     lookShort: 'Titta', tilt: 'Vrid mobilen',
     heat: 'Värmekarta', heatLogin: 'Logga in på statistiksidan för att se den.', heatOpenStats: 'Statistik', heatVisits: 'besök',
     heatWalk: 'Gick', heatLook: 'Tittade på', heatAll: 'Allt',
@@ -62,9 +64,9 @@ const STRINGS = {
     err: 'Visningens filer kunde inte laddas.', expired: 'Den här visningen är inte längre tillgänglig.', start: 'Start', goTo: 'Gå till', floor: 'Våning', wholeHouse: 'Hela huset',
     mapHint: 'Klicka på ett rum för att gå dit · dra för att vrida huset', mapHintTouch: 'Tryck på ett rum för att gå dit',
     quality: 'Kvalitet', qAuto: 'Auto', qHigh: 'Hög', qLight: 'Lätt', mb: 'MB',
-    tools: 'Verktyg', measureKeyShort: 'Mellanslag', fullscreen: 'Helskärm (F)', fullscreenExit: 'Lämna helskärm (F)', close: 'Stäng',
+    tools: 'Verktyg', measureKeyShort: 'M', fullscreen: 'Helskärm (F)', fullscreenExit: 'Lämna helskärm (F)', close: 'Stäng',
     fsHelpTitle: 'Helskärm', fsHelp: 'Den här webbläsaren kan inte visa en webbsida i helskärm. Lägg i stället visningen på hemskärmen: öppna webbläsarens Dela-meny och välj Lägg till på hemskärmen. Öppnad därifrån fyller den hela skärmen.',
-    measure: 'Mät', measureKey: 'Mät avstånd (mellanslag)', measureDone: 'Klar', measureClear: 'Rensa alla',
+    measure: 'Mät', measureKey: 'Mät avstånd (M)', measureDone: 'Klar', measureClear: 'Rensa alla',
     measureEmpty: 'Inga mätningar än', measureTip: 'Klicka på två punkter. Håll Shift för rak linje.',
     measureTipTouch: 'Tryck på två punkter.', measureFirst: 'Klicka på första punkten', measureFirstTouch: 'Tryck på första punkten',
   },
@@ -97,6 +99,183 @@ async function resolveTourUrl() {
     } catch { /* next */ }
   }
   throw new Error(`tour "${decodeURIComponent(id)}" not found`);
+}
+
+// ---------------------------------------------------------------- 360 spots
+// tour.json: "spots": [{ "id", "pos": [x, y, z], "floor": y, "level", "room", "file": "spots/<id>.webp", "off"? }]
+// ("spotsOff": true turns them all off; the studio sets both.)
+// Places where the camera stood. Each is a ring on the floor; step onto it (or aim at it) and choose to snap
+// there, and the photograph taken at that very point is laid over the model, so everything - the view out of the
+// windows too - is the real picture. Walk off and you are back in the model. The person who held the camera is
+// transparent in the picture, so the model shows there instead.
+function makeSpots(pc, app, tour, resolve, T, hooks) {
+  const list = tour.spotsOff ? [] : (tour.spots || []).filter((s) => s.file && s.pos && !s.off);
+  if (!list.length) return null;
+  const ui = app.scene.layers.getLayerById(pc.LAYERID_UI);
+  ui.transparentSortMode = pc.SORTMODE_MANUAL;
+  const flat = (color, opacity) => {
+    const m = new pc.StandardMaterial();
+    m.useLighting = false; m.useFog = false; m.useTonemap = false;
+    m.diffuse.set(0, 0, 0); m.emissive.set(color, color, color);
+    m.blendType = pc.BLEND_NORMAL; m.opacity = opacity; m.depthTest = false; m.depthWrite = false; m.cull = pc.CULLFACE_NONE;
+    m.update();
+    return m;
+  };
+  // the ring on the floor
+  const ringMesh = (() => {
+    const N = 56, r0 = 0.15, r1 = 0.215, pos = [], idx = [];
+    for (let i = 0; i <= N; i++) {
+      const a = (i / N) * 2 * Math.PI, c = Math.cos(a), sn = Math.sin(a);
+      pos.push(c * r0, 0, sn * r0, c * r1, 0, sn * r1);
+      if (i < N) { const k = i * 2; idx.push(k, k + 1, k + 3, k, k + 3, k + 2); }
+    }
+    const mesh = new pc.Mesh(app.graphicsDevice);
+    mesh.setPositions(pos); mesh.setIndices(idx); mesh.update();
+    return mesh;
+  })();
+  for (const s of list) {
+    s.mat = flat(1, 0);
+    s.ring = new pc.Entity(`spot-${s.id}`);
+    const mi = new pc.MeshInstance(ringMesh, s.mat); mi.drawOrder = 20;
+    s.ring.addComponent('render', { meshInstances: [mi], layers: [pc.LAYERID_UI], castShadows: false, receiveShadows: false });
+    s.ring.setPosition(s.pos[0], (s.floor ?? s.pos[1] - 1.6) + 0.03, s.pos[2]);
+    s.ring.enabled = false; s.shown = 0;
+    app.root.addChild(s.ring);
+  }
+  // the photograph, on a sphere around the eye
+  const NU = 64, NV = 32, pp = [], uv = [], ii = [];
+  for (let j = 0; j <= NV; j++) for (let i = 0; i <= NU; i++) {
+    const az = (i / NU) * 2 * Math.PI, el = Math.PI / 2 - (j / NV) * Math.PI;
+    pp.push(Math.sin(az) * Math.cos(el), Math.sin(el), -Math.cos(az) * Math.cos(el));
+    uv.push(i / NU, j / NV);                                       // the picture's first row is straight up
+  }
+  for (let j = 0; j < NV; j++) for (let i = 0; i < NU; i++) {
+    const a = j * (NU + 1) + i, b = a + 1, c = a + NU + 1, d = c + 1;
+    ii.push(a, c, b, b, c, d);
+  }
+  const sphere = new pc.Mesh(app.graphicsDevice);
+  sphere.setPositions(pp); sphere.setUvs(0, uv); sphere.setIndices(ii); sphere.update();
+  const pm = flat(1, 0);
+  const pano = new pc.Entity('spot-photo');
+  const pmi = new pc.MeshInstance(sphere, pm); pmi.drawOrder = 10;
+  pano.addComponent('render', { meshInstances: [pmi], layers: [pc.LAYERID_UI], castShadows: false, receiveShadows: false });
+  pano.setLocalScale(30, 30, 30); pano.enabled = false;
+  app.root.addChild(pano);
+  let panoTex = null;
+  const showTex = (t) => { if (t === panoTex) return; panoTex = t; pm.emissiveMap = t; pm.opacityMap = t; pm.opacityMapChannel = 'a'; };
+
+  // pictures are fetched when you come near a spot, and only a few are kept
+  const loaded = new Map();
+  const load = (s) => {
+    let e = loaded.get(s.id);
+    if (e) { e.used = performance.now(); return e; }
+    e = { tex: null, used: performance.now(), asset: new pc.Asset(`spot-${s.id}`, 'texture', { url: resolve(s.file) }, { srgb: true, mipmaps: true }) };
+    e.asset.ready(() => { const t = e.asset.resource; t.addressU = pc.ADDRESS_REPEAT; t.addressV = pc.ADDRESS_CLAMP_TO_EDGE; t.anisotropy = 4; e.tex = t; });
+    e.asset.on('error', (err) => { console.warn(`360 photo ${s.file} failed to load:`, err); e.failed = true; });
+    app.assets.add(e.asset); app.assets.load(e.asset);
+    loaded.set(s.id, e);
+    if (loaded.size > 4) {
+      const old = [...loaded.entries()].filter(([id]) => id !== s.id && id !== cur?.id).sort((a, b) => a[1].used - b[1].used)[0];
+      if (old) { if (old[1].tex === panoTex) showTex(null); old[1].asset.unload(); app.assets.remove(old[1].asset); loaded.delete(old[0]); }
+    }
+    return e;
+  };
+
+  // the choice, as a button (works for touch and mouse; E on a keyboard)
+  const pill = document.createElement('button');
+  pill.id = 'spotPill';
+  pill.style.cssText = 'position:fixed;left:50%;bottom:calc(92px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:6;'
+    + 'padding:11px 18px;border-radius:999px;border:1px solid rgba(255,255,255,.35);background:rgba(18,18,20,.72);color:#fff;'
+    + 'font:500 14px/1 Inter,system-ui,sans-serif;letter-spacing:.01em;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);'
+    + 'cursor:pointer;opacity:0;pointer-events:none;transition:opacity .18s';
+  document.getElementById('hud').appendChild(pill);
+  let pillText = '';
+  const setPill = (text) => {
+    if (text === pillText) return;
+    pillText = text;
+    if (text) pill.innerHTML = `<span style="display:inline-block;width:14px;height:14px;border:2px solid #fff;border-radius:50%;vertical-align:-3px;margin-right:9px"></span>${text}`
+      + (hooks.touch ? '' : `<span style="margin-left:10px;padding:2px 6px;border:1px solid rgba(255,255,255,.45);border-radius:5px;font-size:12px">${T.spotKey}</span>`);
+    pill.style.opacity = text ? 1 : 0; pill.style.pointerEvents = text ? 'auto' : 'none';
+  };
+
+  let mode = 'walk', cur = null, target = null, near = null, fade = 0, t = 0, dur = 1, clock = 0;
+  const from = new pc.Vec3(), at = new pc.Vec3(), tmp = new pc.Vec3();
+  const go = (s) => {
+    from.copy(at); cur = s; t = 0;
+    dur = Math.min(1.5, Math.max(0.35, from.distance(tmp.set(s.pos[0], s.pos[1], s.pos[2])) / 3.2));
+    mode = 'glide'; load(s);
+  };
+  const leave = () => { if (mode !== 'in' && mode !== 'glide') return; hooks.setEye(at.y); mode = 'out'; };
+  const api = {
+    get holding() { return mode === 'glide' || mode === 'in'; },
+    get mode() { return mode; },
+    get current() { return cur && mode !== 'walk' ? cur.id : null; },
+    get target() { return target?.id || null; },
+    press() {
+      if (mode === 'walk' && target) go(target);
+      else if (mode === 'in') { if (target) go(target); else leave(); }
+    },
+    leave,
+    // once a frame: eye = where the walking camera is, returns where the camera should be instead (or null)
+    frame(dt, c) {
+      clock += dt;
+      if (mode === 'walk' || mode === 'out') at.copy(c.eye);
+      if (mode === 'in' && c.moving) leave();
+      if (mode === 'glide') {
+        t += dt;
+        const k = Math.min(1, t / dur), e = k * k * (3 - 2 * k);
+        at.lerp(from, tmp.set(cur.pos[0], cur.pos[1], cur.pos[2]), e);
+        fade = Math.max(0, fade - dt / 0.2);
+        const img = load(cur);
+        if (k >= 1 && fade <= 0 && (img.tex || img.failed)) {
+          if (img.failed) { hooks.place(cur.pos[0], cur.floor, cur.pos[2]); hooks.setEye(at.y); mode = 'walk'; }
+          else { showTex(img.tex); hooks.place(cur.pos[0], cur.floor, cur.pos[2]); mode = 'in'; }
+        }
+      } else if (mode === 'in') {
+        at.set(cur.pos[0], cur.pos[1], cur.pos[2]);
+        fade = Math.min(1, fade + dt / 0.35);
+      } else if (mode === 'out') {
+        fade = Math.max(0, fade - dt / 0.25);
+        if (fade <= 0) mode = 'walk';
+      }
+      pano.enabled = fade > 0;
+      if (pano.enabled) { pano.setPosition(cur.pos[0], cur.pos[1], cur.pos[2]); pm.opacity = fade; pm.update(); }
+
+      // which rings to show, and which one is on offer
+      const floorY = mode === 'walk' || mode === 'out' ? c.feetY : cur.floor;
+      near = null; let aimed = null, nd = 0.9, na = 7 * Math.PI / 180;
+      for (const s of list) {
+        const dx = s.pos[0] - at.x, dz = s.pos[2] - at.z, d = Math.hypot(dx, dz);
+        const here = s === cur && mode !== 'walk' && mode !== 'out';
+        const see = !here && c.active && Math.abs((s.floor ?? floorY) - floorY) < 1.0 && d < 7
+          && (!s.room || !c.room || s.room === c.room || d < 2.5);
+        if (see) {
+          if (mode === 'walk' && d < nd) { nd = d; near = s; }
+          const ry = (s.floor ?? floorY) + 0.03 - at.y, len = Math.hypot(d, ry) || 1;
+          const ang = Math.acos(Math.min(1, (dx * c.forward.x + ry * c.forward.y + dz * c.forward.z) / len));
+          if (d > 0.5 && ang < na) { na = ang; aimed = s; }
+          if (d < 2.6) load(s);
+        }
+        s.see = see; s.d = d;
+      }
+      target = near || aimed;
+      for (const s of list) {
+        const want = !s.see ? 0 : s === target ? 1 : 0.5 * Math.min(1, Math.max(0, (7 - s.d) / 3));
+        s.shown += (want - s.shown) * Math.min(1, dt * 10);
+        const on = s.shown > 0.01;
+        if (on !== s.ring.enabled) s.ring.enabled = on;
+        if (on) {
+          const k = s === target ? 1.22 + 0.06 * Math.sin(clock * 5) : 1;
+          s.ring.setLocalScale(k, 1, k);
+          if (Math.abs(s.mat.opacity - s.shown) > 0.004) { s.mat.opacity = s.shown; s.mat.update(); }
+        }
+      }
+      setPill(!c.active || mode === 'glide' || mode === 'out' ? '' : mode === 'in' ? (target ? T.spotGo : T.spotLeave) : near ? T.spotHere : aimed ? T.spotGo : '');
+      return mode === 'glide' || mode === 'in' ? at : null;
+    },
+  };
+  pill.addEventListener('click', (e) => { e.stopPropagation(); api.press(); });
+  return api;
 }
 
 const DEFAULTS = {
@@ -213,6 +392,11 @@ async function main() {
     throw Object.assign(new Error(T.expired), { plain: true, title: tour.title });
   }
   document.title = tour.title;
+  // Start screen. Most tours sit inside a listing page that already shows the name and address, so the studio can
+  // choose the minimal one: just the button and how to move. "full" is the stand-alone screen with title, rooms and map.
+  // (?intro=minimal or ?intro=full overrides the tour's own choice.)
+  const introMode = ['minimal', 'full'].includes(qs.get('intro')) ? qs.get('intro') : tour.intro === 'minimal' ? 'minimal' : 'full';
+  document.body.classList.toggle('intro-minimal', introMode === 'minimal');
   $('title').textContent = tour.title;
   $('eyebrow').textContent = tour.eyebrow || '';
   $('subtitle').textContent = tour.subtitle || '';
@@ -353,7 +537,8 @@ async function main() {
   app.root.addChild(camera);
 
   const loadSplat = async (buf, file) => {
-    const asset = new pc.Asset(`tour-${file}`, 'gsplat', { url: resolve(file), filename: file, contents: buf });
+    // the PLY reader streams a Response, the SOG reader takes the bytes
+    const asset = new pc.Asset(`tour-${file}`, 'gsplat', { url: resolve(file), filename: file, contents: /\.ply$/i.test(file) ? new Response(buf) : buf });
     await new Promise((ok, fail) => {
       asset.ready(ok);
       asset.on('error', (e) => fail(new Error(`splat: ${e}`)));
@@ -395,6 +580,7 @@ async function main() {
     } catch (e) { console.warn(e); quality = prev; }
     $('qualitySeg').classList.remove('busy');
   };
+
 
   // ---- player
   const R = tour.playerRadius;
@@ -453,6 +639,13 @@ async function main() {
     if (r?.start) { const [x, y, z] = r.start.position; place(x, y, z, r.start.yaw || 0); }
   }
 
+  // ---- 360 spots (optional)
+  const spots = makeSpots(pc, app, tour, resolve, T, {
+    touch,
+    place: (x, y, z) => place(x, y, z, yaw, pitch),
+    setEye: (y) => { smoothEye = y; },
+  });
+
   // ---- debug collision overlay (edit mode, key G)
   let overlay = null;
   if (EDIT && tris) {
@@ -480,15 +673,16 @@ async function main() {
   let measure = null;
   addEventListener('keydown', (e) => {
     if (!active) return;
-    if (measure && e.code === 'Space' && !(EDIT && fly)) { e.preventDefault(); if (!e.repeat) toggleMeasure(); return; }
+    if (measure && e.code === 'KeyM' && !e.metaKey && !e.ctrlKey) { e.preventDefault(); if (!e.repeat) toggleMeasure(); return; }
     if (measure?.on) {
       if (e.code === 'Escape') { if (!measure.cancel()) toggleMeasure(); }
       if (e.code === 'Backspace' || e.code === 'Delete') measure.undo();
       return;
     }
     keys.add(e.code);
-    if (e.code === 'KeyR') respawn();
-    if (e.code === 'KeyM' && mapSmall) {
+    if (e.code === 'KeyE' && !e.repeat && spots && !(EDIT && fly)) spots.press();
+    if (e.code === 'KeyR') { spots?.leave(); respawn(); }
+    if (e.code === 'KeyK' && mapSmall) {
       const shown = !$('miniWrap').classList.toggle('hidden');
       store.set('minimap', shown ? 'on' : 'off');
     }
@@ -602,6 +796,8 @@ async function main() {
   }
   enter.addEventListener('click', start);
   canvas.addEventListener('click', () => { if (active && !touch && !measure?.on && document.pointerLockElement !== canvas) canvas.requestPointerLock?.(); });
+  // a click while looking around takes the 360 spot on offer
+  canvas.addEventListener('click', () => { if (active && !touch && !measure?.on && document.pointerLockElement === canvas && performance.now() - lockChangedAt > 400 && spots?.target) spots.press(); });
   document.addEventListener('pointerlockchange', () => {
     if (!touch && document.pointerLockElement !== canvas && active && !EDIT && !measure?.on) pause();
   });
@@ -658,7 +854,7 @@ async function main() {
   }
   if (EDIT) $('dev').classList.remove('hidden');
 
-  // ---- measuring: freeze the view, click two points (Space or the ruler button)
+  // ---- measuring: freeze the view, click two points (M or the ruler button)
   measure = new Measure({
     pc, app, camera, splat, cast: castView,
     T: { ...T, measureTip: touch ? T.measureTipTouch : T.measureTip, measureKeyShort: touch ? '' : T.measureKeyShort },
@@ -779,7 +975,7 @@ async function main() {
       forward.set(-Math.sin(yr), 0, -Math.cos(yr));
       right.set(Math.cos(yr), 0, -Math.sin(yr));
       let f = 0, s = 0, u = 0;
-      if (active && !measure?.on) {
+      if (active && !measure?.on && !spots?.holding) {
         if (keys.has('KeyW') || keys.has('ArrowUp')) f += 1;
         if (keys.has('KeyS') || keys.has('ArrowDown')) f -= 1;
         if (keys.has('KeyD') || keys.has('ArrowRight')) s += 1;
@@ -820,6 +1016,11 @@ async function main() {
       camera.setRotation(new pc.Quat(gq[0], gq[1], gq[2], gq[3]));
       ({ yaw, pitch } = yawPitchOf(gq));
     } else camera.setEulerAngles(pitch, yaw, 0);
+    if (spots) {
+      const moving = active && !measure?.on && (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].some((k) => keys.has(k)) || Math.hypot(stick.x, stick.y) > 0.35);
+      const hold = spots.frame(dt, { eye: camera.getPosition(), feetY: drawFeet.y, forward: camera.forward, room: currentRoom, moving, active: active && !measure?.on });
+      if (hold) camera.setPosition(hold);
+    }
     showDirections();
     measure?.frame();
     if ((roomT += dt) > 0.1) { roomT = 0; updateRoom(); }
@@ -880,6 +1081,7 @@ async function main() {
     teleport: (x, y, z) => { place(x, y, z, yaw, pitch); },
     setActive: (v) => { active = v; },
     pause, start, get measure() { return measure; }, toggleMeasure: () => toggleMeasure(),
+    spots,
   };
 }
 

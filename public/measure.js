@@ -5,7 +5,7 @@
 export const RULER = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
   + '<path d="M3.5 15.5 15.5 3.5l5 5-12 12z"/><path d="M6.5 12.5l2 2M9 10l1.2 1.2M11.5 7.5l2 2M14 5l1.2 1.2"/></svg>';
 
-const ACCENT = '#e8dcc7';
+const ACCENT = '#ffffff';
 
 // Gaussian centres bucketed into a coarse grid (splat-local space), for fast ray queries.
 class CentreGrid {
@@ -467,7 +467,7 @@ export class Measure {
     const ctx = this.ctx;
     ctx.save();
     ctx.beginPath(); pts.forEach((q, i) => (i ? ctx.lineTo(...q) : ctx.moveTo(...q)));
-    ctx.fillStyle = 'rgba(232,220,199,.22)'; ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,.22)'; ctx.fill();
     ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(13,13,14,.45)'; ctx.stroke();
     ctx.lineWidth = 1.5; ctx.strokeStyle = ACCENT; ctx.stroke();
     ctx.restore();
@@ -494,7 +494,7 @@ export class Measure {
     ctx.beginPath();
     ctx.roundRect ? ctx.roundRect(s[0] - w / 2, s[1] - 12, w, 24, 12) : ctx.rect(s[0] - w / 2, s[1] - 12, w, 24);
     ctx.fill();
-    ctx.fillStyle = strong ? '#141414' : '#f4f1ec';
+    ctx.fillStyle = strong ? '#141414' : '#f6f6f6';
     ctx.fillText(text, s[0], s[1] + 0.5);
   }
 }
