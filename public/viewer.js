@@ -36,6 +36,7 @@ const STRINGS = {
     drag: 'Drag', stick: 'Joystick', hint: 'WASD to walk · mouse to look · M to measure · Esc to pause',
     hintTouch: 'Joystick to walk · drag to look', mouse: 'Mouse',
     spotHere: 'See the 360° photo here', spotGo: 'Go to the 360° spot', spotLeave: 'Back to walking', spotKey: 'E',
+    lost: 'The picture had to restart.', lostReload: 'Reload',
     lookShort: 'Look', tilt: 'Tilt phone',
     heat: 'Heat map', heatLogin: 'Sign in on the statistics page to see it.', heatOpenStats: 'Statistics', heatVisits: 'visits',
     heatWalk: 'Walked', heatLook: 'Looked at', heatAll: 'All',
@@ -56,6 +57,7 @@ const STRINGS = {
     drag: 'Dra', stick: 'Styrspak', hint: 'WASD för att gå · musen för att titta · M för att mäta · Esc för paus',
     hintTouch: 'Styrspak för att gå · dra för att titta', mouse: 'Mus',
     spotHere: 'Se 360°-fotot här', spotGo: 'Gå till 360°-punkten', spotLeave: 'Tillbaka till fri gång', spotKey: 'E',
+    lost: 'Bilden behövde startas om.', lostReload: 'Ladda om',
     lookShort: 'Titta', tilt: 'Vrid mobilen',
     heat: 'Värmekarta', heatLogin: 'Logga in på statistiksidan för att se den.', heatOpenStats: 'Statistik', heatVisits: 'besök',
     heatWalk: 'Gick', heatLook: 'Tittade på', heatAll: 'Allt',
@@ -109,7 +111,7 @@ async function resolveTourUrl() {
 // windows too - is the real picture. Walk off and you are back in the model. The person who held the camera is
 // transparent in the picture, so the model shows there instead.
 function makeSpots(pc, app, tour, resolve, T, hooks) {
-  const list = tour.spotsOff ? [] : (tour.spots || []).filter((s) => s.file && s.pos && !s.off);
+  const list = tour.spotsOff || hooks.off ? [] : (tour.spots || []).filter((s) => s.file && s.pos && !s.off);
   if (!list.length) return null;
   const ui = app.scene.layers.getLayerById(pc.LAYERID_UI);
   ui.transparentSortMode = pc.SORTMODE_MANUAL;
@@ -167,18 +169,28 @@ function makeSpots(pc, app, tour, resolve, T, hooks) {
   // pictures are fetched when a spot is on offer, and only a few are kept; phones and the light version get the
   // smaller picture (texture limits, memory, data)
   const small = hooks.touch || hooks.light() || (app.graphicsDevice.maxTextureSize || 4096) < 6144;
+  // A decoded picture is some 80 MB in memory. A phone keeps two, and fetches one only for the spot it stands on
+  // (or the one that was chosen): looking around a room with many rings used to fetch them all at once.
+  const keep = small ? 2 : 4;
   const loaded = new Map();
   const load = (s) => {
     let e = loaded.get(s.id);
     if (e) { e.used = performance.now(); return e; }
     e = { tex: null, used: performance.now(), asset: new pc.Asset(`spot-${s.id}`, 'texture', { url: resolve(small && s.fileS ? s.fileS : s.file) }, { srgb: true, mipmaps: true }) };
-    e.asset.ready(() => { const t = e.asset.resource; t.addressU = pc.ADDRESS_REPEAT; t.addressV = pc.ADDRESS_CLAMP_TO_EDGE; t.anisotropy = 4; e.tex = t; });
+    e.asset.ready(() => {
+      if (e.dropped) { e.asset.unload(); app.assets.remove(e.asset); return; }
+      const t = e.asset.resource; t.addressU = pc.ADDRESS_REPEAT; t.addressV = pc.ADDRESS_CLAMP_TO_EDGE; t.anisotropy = small ? 1 : 4; e.tex = t;
+    });
     e.asset.on('error', (err) => { console.warn(`360 photo ${s.file} failed to load:`, err); e.failed = true; });
     app.assets.add(e.asset); app.assets.load(e.asset);
     loaded.set(s.id, e);
-    if (loaded.size > 4) {
+    if (loaded.size > keep) {
       const old = [...loaded.entries()].filter(([id]) => id !== s.id && id !== cur?.id).sort((a, b) => a[1].used - b[1].used)[0];
-      if (old) { if (old[1].tex === panoTex) showTex(null); old[1].asset.unload(); app.assets.remove(old[1].asset); loaded.delete(old[0]); }
+      if (old) {
+        if (old[1].tex === panoTex) showTex(null);
+        if (old[1].tex || old[1].failed) { old[1].asset.unload(); app.assets.remove(old[1].asset); } else old[1].dropped = true;
+        loaded.delete(old[0]);
+      }
     }
     return e;
   };
@@ -260,7 +272,7 @@ function makeSpots(pc, app, tour, resolve, T, hooks) {
         s.see = see; s.d = d;
       }
       target = near || aimed;
-      if (target) load(target);
+      if (target && (!small || target === near)) load(target);
       for (const s of list) {
         const want = !s.see ? 0 : s === target ? 1 : 0.5 * Math.min(1, Math.max(0, (7 - s.d) / 3));
         s.shown += (want - s.shown) * Math.min(1, dt * 10);
@@ -531,6 +543,25 @@ async function main() {
   window.addEventListener('resize', () => app.updateCanvasSize());
   app.start();
 
+  // A device short of memory can take the graphics away from the page. The engine builds them up again when the
+  // browser gives them back; when it does not (or on a phone, where what comes back is not always whole), say so
+  // and offer a way back instead of leaving a black picture.
+  {
+    let note = null, timer = 0;
+    const show = () => {
+      if (note) return;
+      note = document.createElement('button');
+      note.id = 'lostNote';
+      note.style.cssText = 'position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:30;padding:14px 20px;border-radius:14px;'
+        + 'border:1px solid rgba(255,255,255,.35);background:rgba(18,18,20,.88);color:#fff;font:500 15px/1.4 Inter,system-ui,sans-serif;cursor:pointer;text-align:center';
+      note.innerHTML = `${T.lost}<br><span style="display:inline-block;margin-top:8px;padding:6px 14px;border-radius:999px;background:#fff;color:#141414">${T.lostReload}</span>`;
+      note.addEventListener('click', () => location.reload());
+      document.body.appendChild(note);
+    };
+    canvas.addEventListener('webglcontextlost', () => { clearTimeout(timer); timer = setTimeout(show, touch ? 600 : 2500); });
+    canvas.addEventListener('webglcontextrestored', () => { if (!touch) { clearTimeout(timer); note?.remove(); note = null; } });
+  }
+
   const camera = new pc.Entity('camera');
   camera.addComponent('camera', {
     clearColor: new pc.Color().fromString(tour.background),
@@ -643,7 +674,7 @@ async function main() {
 
   // ---- 360 spots (optional)
   const spots = makeSpots(pc, app, tour, resolve, T, {
-    touch, light: () => quality === 'light',
+    touch, light: () => quality === 'light', off: qs.get('spots') === 'off',
     place: (x, y, z) => place(x, y, z, yaw, pitch),
     setEye: (y) => { smoothEye = y; },
   });
