@@ -212,7 +212,8 @@ function makeSpots(pc, app, tour, resolve, T, hooks) {
     pill.style.opacity = text ? 1 : 0; pill.style.pointerEvents = text ? 'auto' : 'none';
   };
 
-  let mode = 'walk', cur = null, target = null, near = null, fade = 0, t = 0, dur = 1, clock = 0;
+  let mode = 'walk', cur = null, target = null, near = null, fade = 0, t = 0, dur = 1, clock = 0, probe = 0;
+  const FAR = 18;                                                        // metres: beyond this a ring is a speck
   const from = new pc.Vec3(), at = new pc.Vec3(), tmp = new pc.Vec3();
   const go = (s) => {
     from.copy(at); cur = s; t = 0;
@@ -258,11 +259,21 @@ function makeSpots(pc, app, tour, resolve, T, hooks) {
       // which rings to show, and which one is on offer
       const floorY = mode === 'walk' || mode === 'out' ? c.feetY : cur.floor;
       near = null; let aimed = null, nd = 0.9, na = 7 * Math.PI / 180;
+      // A ring is shown when the place it marks is in plain sight: on this storey, within reach of the eye, and with
+      // nothing of the building between here and there (so rings in other rooms show through an open door, not
+      // through a wall). Sight is asked of the collision model, a few rings a frame; a ring right beside you counts
+      // as seen. Three heights are tried, so a lamp or a table in the way does not hide a place one can see.
+      const each = Math.max(2, Math.ceil(list.length / 6));
+      for (let n = 0; n < each; n++) {
+        const s = list[(probe = (probe + 1) % list.length)];
+        const fy = s.floor ?? floorY;
+        s.sight = Math.hypot(s.pos[0] - at.x, s.pos[2] - at.z) < 1.2
+          || [s.pos[1], fy + 0.9, fy + 0.3].some((y) => hooks.clear(at.x, at.y, at.z, s.pos[0], y, s.pos[2]));
+      }
       for (const s of list) {
         const dx = s.pos[0] - at.x, dz = s.pos[2] - at.z, d = Math.hypot(dx, dz);
         const here = s === cur && mode !== 'walk' && mode !== 'out';
-        const see = !here && c.active && Math.abs((s.floor ?? floorY) - floorY) < 1.0 && d < 7
-          && (!s.room || !c.room || s.room === c.room || d < 2.5);
+        const see = !here && c.active && Math.abs((s.floor ?? floorY) - floorY) < 1.0 && d < FAR && s.sight !== false;
         if (see) {
           if (mode === 'walk' && d < nd) { nd = d; near = s; }
           const ry = (s.floor ?? floorY) + 0.03 - at.y, len = Math.hypot(d, ry) || 1;
@@ -274,7 +285,8 @@ function makeSpots(pc, app, tour, resolve, T, hooks) {
       target = near || aimed;
       if (target && (!small || target === near)) load(target);
       for (const s of list) {
-        const want = !s.see ? 0 : s === target ? 1 : 0.5 * Math.min(1, Math.max(0, (7 - s.d) / 3));
+        // bright close by, fainter with distance, and still faintly there far away
+        const want = !s.see ? 0 : s === target ? 1 : 0.16 + 0.39 * Math.min(1, Math.max(0, (8 - s.d) / 5.5));
         s.shown += (want - s.shown) * Math.min(1, dt * 10);
         const on = s.shown > 0.01;
         if (on !== s.ring.enabled) s.ring.enabled = on;
@@ -675,6 +687,14 @@ async function main() {
   // ---- 360 spots (optional)
   const spots = makeSpots(pc, app, tour, resolve, T, {
     touch, light: () => quality === 'light', off: qs.get('spots') === 'off',
+    // is b in plain sight from a? (nothing of the building or its furniture on the straight line between them)
+    clear: (ax, ay, az, bx, by, bz) => {
+      const dx = bx - ax, dy = by - ay, dz = bz - az, len = Math.hypot(dx, dy, dz);
+      if (len < 0.3) return true;
+      const hit = world.castRay(new RAPIER.Ray({ x: ax, y: ay, z: az }, { x: dx / len, y: dy / len, z: dz / len }), len - 0.15, true,
+        undefined, undefined, collider);
+      return !hit;
+    },
     place: (x, y, z) => place(x, y, z, yaw, pitch),
     setEye: (y) => { smoothEye = y; },
   });
