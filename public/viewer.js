@@ -262,13 +262,15 @@ function makeSpots(pc, app, tour, resolve, T, hooks) {
       // A ring is shown when the place it marks is in plain sight: on this storey, within reach of the eye, and with
       // nothing of the building between here and there (so rings in other rooms show through an open door, not
       // through a wall). Sight is asked of the collision model, a few rings a frame; a ring right beside you counts
-      // as seen. Three heights are tried, so a lamp or a table in the way does not hide a place one can see.
-      const each = Math.max(2, Math.ceil(list.length / 6));
+      // as seen. Three heights and a step to either side are tried, so a lamp, a table or a post in the way does not
+      // hide a place one can see, and all stay under 1.5 m: the collision model ends not far above a head.
+      const each = Math.max(2, Math.ceil(list.length / 6)), oy = floorY + Math.min(1.5, Math.max(0.6, at.y - floorY));
       for (let n = 0; n < each; n++) {
         const s = list[(probe = (probe + 1) % list.length)];
-        const fy = s.floor ?? floorY;
-        s.sight = Math.hypot(s.pos[0] - at.x, s.pos[2] - at.z) < 1.2
-          || [s.pos[1], fy + 0.9, fy + 0.3].some((y) => hooks.clear(at.x, at.y, at.z, s.pos[0], y, s.pos[2]));
+        const fy = s.floor ?? floorY, dx = s.pos[0] - at.x, dz = s.pos[2] - at.z, d = Math.hypot(dx, dz);
+        if (d < 1.2) { s.sight = true; continue; }
+        const px = (-dz / d) * 0.3, pz = (dx / d) * 0.3;
+        s.sight = [0, 1, -1].some((k) => [1.45, 0.9, 0.3].some((h) => hooks.clear(at.x + k * px, oy, at.z + k * pz, s.pos[0], fy + h, s.pos[2])));
       }
       for (const s of list) {
         const dx = s.pos[0] - at.x, dz = s.pos[2] - at.z, d = Math.hypot(dx, dz);
