@@ -262,15 +262,19 @@ function makeSpots(pc, app, tour, resolve, T, hooks) {
       // A ring is shown when the place it marks is in plain sight: on this storey, within reach of the eye, and with
       // nothing of the building between here and there (so rings in other rooms show through an open door, not
       // through a wall). Sight is asked of the collision model, a few rings a frame; a ring right beside you counts
-      // as seen. Three heights and a step to either side are tried, so a lamp, a table or a post in the way does not
-      // hide a place one can see, and all stay under 1.5 m: the collision model ends not far above a head.
+      // as seen. The collision model holds the furniture too, and a table with a lamp over it must not hide the far
+      // side of a room: so the line is tried just under the ceiling (walls reach it, furniture does not), then at
+      // head, table and shin height, each also from one and two steps to either side. Any one free line is enough.
       const each = Math.max(2, Math.ceil(list.length / 6)), oy = floorY + Math.min(1.5, Math.max(0.6, at.y - floorY));
+      const roof = hooks.above(at.x, oy, at.z);                             // where the collision model ends above this head
+      const top = roof == null ? 0 : Math.min(oy - floorY + roof - 0.12, 2.2);
       for (let n = 0; n < each; n++) {
         const s = list[(probe = (probe + 1) % list.length)];
         const fy = s.floor ?? floorY, dx = s.pos[0] - at.x, dz = s.pos[2] - at.z, d = Math.hypot(dx, dz);
         if (d < 1.2) { s.sight = true; continue; }
         const px = (-dz / d) * 0.3, pz = (dx / d) * 0.3;
-        s.sight = [0, 1, -1].some((k) => [1.45, 0.9, 0.3].some((h) => hooks.clear(at.x + k * px, oy, at.z + k * pz, s.pos[0], fy + h, s.pos[2])));
+        s.sight = [0, 1, -1, 2, -2].some((k) => (top > 1.6 && hooks.clear(at.x + k * px, floorY + top, at.z + k * pz, s.pos[0], fy + top, s.pos[2]))
+          || [1.45, 0.9, 0.3].some((h) => hooks.clear(at.x + k * px, oy, at.z + k * pz, s.pos[0], fy + h, s.pos[2])));
       }
       for (const s of list) {
         const dx = s.pos[0] - at.x, dz = s.pos[2] - at.z, d = Math.hypot(dx, dz);
@@ -690,6 +694,7 @@ async function main() {
   const spots = makeSpots(pc, app, tour, resolve, T, {
     touch, light: () => quality === 'light', off: qs.get('spots') === 'off',
     // is b in plain sight from a? (nothing of the building or its furniture on the straight line between them)
+    above: (x, y, z) => world.castRay(new RAPIER.Ray({ x, y, z }, { x: 0, y: 1, z: 0 }), 3, true, undefined, undefined, collider)?.timeOfImpact ?? null,
     clear: (ax, ay, az, bx, by, bz) => {
       const dx = bx - ax, dy = by - ay, dz = bz - az, len = Math.hypot(dx, dy, dz);
       if (len < 0.3) return true;
