@@ -274,6 +274,59 @@ def choose(pts: np.ndarray, levels: list, spacing: float, limit: int = 80) -> li
         spacing *= 1.15
 
 
+def sharpness(frame: Path, mask: Path | None = None) -> float:
+    """How crisp a frame is: the strength of its fine detail against its light. A walking camera smears a frame by
+    tens of pixels, so the frame is read at a quarter of its size (fast, and the sensor's grain no longer counts),
+    and only the middle of the lens is looked at: the rim is soft by nature and holds whoever carries the camera."""
+    with Image.open(frame) as im:
+        im.draft("L", (max(1, im.width // 4), max(1, im.height // 4)))
+        g = np.asarray(im.convert("L"), np.float32)
+    h, w = g.shape
+    yy, xx = np.ogrid[:h, :w]
+    keep = (xx - w / 2) ** 2 + (yy - h / 2) ** 2 < (0.38 * min(h, w)) ** 2
+    m = soft_mask(mask, (w * 4, h * 4)) if mask else None      # soft_mask works at a quarter of the size it is given
+    if m is not None:
+        keep = keep & (m > 0.9)
+    lap = 4 * g[1:-1, 1:-1] - g[:-2, 1:-1] - g[2:, 1:-1] - g[1:-1, :-2] - g[1:-1, 2:]
+    k = keep[1:-1, 1:-1]
+    if k.sum() < 1000:
+        return 0.0
+    return float((lap[k] ** 2).mean() / (g[1:-1, 1:-1][k].mean() + 4.0) ** 2)
+
+
+def sharpest(picked: list, mom: list, pts: np.ndarray, frames: Path, masks: Path | None, log=print) -> list:
+    """For every chosen moment, the crispest of the moments filmed at the same place: up to four before and after,
+    within 0.45 m and at the same height. The walk is seldom still, and one frame of nine is often clearly better."""
+    out, moved = [], 0
+    for i, level in picked:
+        best, best_score, own = i, -1.0, 0.0
+        for j in range(max(0, i - 4), min(len(mom), i + 5)):
+            if j != i and (np.hypot(pts[j][0] - pts[i][0], pts[j][2] - pts[i][2]) > 0.45 or abs(pts[j][1] - pts[i][1]) > 0.25):
+                continue
+            score, n = 0.0, 0
+            for name, _R, _c, _cid in mom[j]["lenses"]:
+                f = find_frame(frames, name)
+                if not f:
+                    n = 0
+                    break
+                score += sharpness(f, find_mask(masks, name)); n += 1
+            if not n:
+                continue
+            score /= n
+            if j == i:
+                own = score
+            if score > best_score:
+                best, best_score = j, score
+        if best != i and best_score > own * 1.08:           # only for a real gain; otherwise the steadier moment stays
+            moved += 1
+            out.append((best, level))
+        else:
+            out.append((i, level))
+    if picked:
+        log(f"  crispest frames: {moved} of {len(picked)} spots took a neighbouring moment")
+    return out
+
+
 def room_of(pos, level: int, plan: dict | None):
     if not plan:
         return None
@@ -334,7 +387,7 @@ def build(sparse: Path, frames: Path, masks: Path | None, R_tour_from_world: np.
         return []
     pts = np.array([to_tour(m["c"]) for m in mom])
     levels = _levels(plan, pts, cam_height)
-    picked = choose(pts, levels, spacing)
+    picked = sharpest(choose(pts, levels, spacing), mom, pts, frames, masks, log)
     spots = []
     for i, level in picked:
         m = mom[i]
@@ -388,7 +441,7 @@ def pack_zip(sparse: Path, frames: Path, masks: Path | None, dest: Path, levels:
             if sm[i] >= 0.2 * sm.max() and all(abs(y - (l["y"] + 1.65)) >= 2.0 for l in lv):
                 lv.append({"y": float(y - 1.65), "height": 2.6})
         lv.sort(key=lambda l: l["y"])
-    picked = choose(pts, lv, spacing)
+    picked = sharpest(choose(pts, lv, spacing), mom, pts, frames, masks, log)
     manifest = {"axes": "world", "width": SIZES[0][1], "spots": []}
     with zipfile.ZipFile(dest, "w", zipfile.ZIP_STORED) as z:
         for i, _level in picked:

@@ -561,6 +561,8 @@ def publish_options(s: dict) -> list:
         out.append("--fresh-rooms")
     if s.get("maxSize"):
         out.append(f"--max-size={float(s['maxSize'])}")
+    if s.get("makeSpots") is False:             # "Pick out 360 photos" unticked in Viztus Studio
+        out.append("--spots=off")
     return out
 
 
