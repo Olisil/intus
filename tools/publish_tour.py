@@ -912,6 +912,18 @@ def main():
     for k in ("intro", "spotsOff"):   # set in the studio
         if k in prev:
             tour[k] = prev[k]
+    # ---- what hides a spot's ring: the walls, as a model for sight only (tools/screen.py)
+    if tour.get("spots"):
+        try:
+            import screen
+            log("Sight model (the walls that hide a 360 spot's ring)")
+            stood = np.array(tour_path + [[s["pos"][0], s.get("floor", 0), s["pos"][2]] for s in tour["spots"]], float)
+            Vs, Ts = screen.build(xyz_t, opacity[k2], sc, q_t, (plan or {}).get("levels") or [{"y": 0.0, "height": 2.4}], stood, log=log)
+            if len(Ts):
+                screen.write_glb(out / "screen.glb", Vs, Ts)
+                tour["screen"] = "screen.glb"
+        except Exception as e:  # without it the rings are screened by the collision model only
+            log(f"  ! sight model skipped: {e}")
 
     old = out / "tour.json"
     if prev:  # re-publishing: keep anything edited by hand unless overridden now

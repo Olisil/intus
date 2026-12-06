@@ -135,12 +135,35 @@ function makeSpots(pc, app, tour, resolve, T, hooks) {
     mesh.setPositions(pos); mesh.setIndices(idx); mesh.update();
     return mesh;
   })();
+  // The rings are drawn over the picture, and the splat keeps no record of depth, so on their own they would show
+  // through every wall. Two unseen models stand in for the building: they are drawn first into the depth buffer,
+  // and each ring is then cut where a wall or a piece of furniture stands in front of it. The collision model's
+  // faces look into the walkable space and only those count, so a camera above its lid (a 360 photo taken with the
+  // camera held high) still sees into the rooms.
+  let screened = false;
+  const screen = (t, twoSided) => {
+    if (!t?.indices?.length) return;
+    const wm = new pc.Mesh(app.graphicsDevice);
+    wm.setPositions(t.vertices); wm.setIndices(t.indices); wm.update();
+    const dm = new pc.StandardMaterial();
+    dm.useLighting = false; dm.useFog = false; dm.useTonemap = false;
+    dm.redWrite = dm.greenWrite = dm.blueWrite = dm.alphaWrite = false;
+    dm.depthWrite = true; dm.depthTest = true; dm.cull = twoSided ? pc.CULLFACE_NONE : pc.CULLFACE_BACK; dm.update();
+    const we = new pc.Entity('spot-screen');
+    const wi = new pc.MeshInstance(wm, dm); wi.drawOrder = 1;
+    we.addComponent('render', { meshInstances: [wi], layers: [pc.LAYERID_UI], castShadows: false, receiveShadows: false });
+    app.root.addChild(we);
+    screened = true;
+  };
+  screen(hooks.tris, false);                 // furniture and what else the collision model holds
+  screen(hooks.walls, true);                 // the walls, from the tour's sight model (plain walls are missing from the other)
   for (const s of list) {
     s.mat = flat(1, 0);
+    if (screened) { s.mat.depthTest = true; s.mat.depthBias = -1; s.mat.slopeDepthBias = -1; s.mat.update(); }
     s.ring = new pc.Entity(`spot-${s.id}`);
     const mi = new pc.MeshInstance(ringMesh, s.mat); mi.drawOrder = 20;
     s.ring.addComponent('render', { meshInstances: [mi], layers: [pc.LAYERID_UI], castShadows: false, receiveShadows: false });
-    s.ring.setPosition(s.pos[0], (s.floor ?? s.pos[1] - 1.6) + 0.03, s.pos[2]);
+    s.ring.setPosition(s.pos[0], (s.floor ?? s.pos[1] - 1.6) + 0.05, s.pos[2]);
     s.ring.enabled = false; s.shown = 0;
     app.root.addChild(s.ring);
   }
@@ -259,22 +282,17 @@ function makeSpots(pc, app, tour, resolve, T, hooks) {
       // which rings to show, and which one is on offer
       const floorY = mode === 'walk' || mode === 'out' ? c.feetY : cur.floor;
       near = null; let aimed = null, nd = 0.9, na = 7 * Math.PI / 180;
-      // A ring is shown when the place it marks is in plain sight: on this storey, within reach of the eye, and with
-      // nothing of the building between here and there (so rings in other rooms show through an open door, not
-      // through a wall). Sight is asked of the collision model, a few rings a frame; a ring right beside you counts
-      // as seen. The collision model holds the furniture too, and a table with a lamp over it must not hide the far
-      // side of a room: so the line is tried just under the ceiling (walls reach it, furniture does not), then at
-      // head, table and shin height, each also from one and two steps to either side. Any one free line is enough.
+      // A ring can be aimed at and chosen when it is in plain sight: on this storey, within reach of the eye, and
+      // with a free straight line from the eye to the ring on the floor (its middle or either edge), asked of the
+      // collision model a few rings a frame. The ring under your feet always counts. The line starts below 1.5 m:
+      // the collision model ends not far above a head, and a 360 photo may have been taken from higher up.
       const each = Math.max(2, Math.ceil(list.length / 6)), oy = floorY + Math.min(1.5, Math.max(0.6, at.y - floorY));
-      const roof = hooks.above(at.x, oy, at.z);                             // where the collision model ends above this head
-      const top = roof == null ? 0 : Math.min(oy - floorY + roof - 0.12, 2.2);
       for (let n = 0; n < each; n++) {
         const s = list[(probe = (probe + 1) % list.length)];
-        const fy = s.floor ?? floorY, dx = s.pos[0] - at.x, dz = s.pos[2] - at.z, d = Math.hypot(dx, dz);
+        const fy = (s.floor ?? floorY) + 0.08, dx = s.pos[0] - at.x, dz = s.pos[2] - at.z, d = Math.hypot(dx, dz);
         if (d < 1.2) { s.sight = true; continue; }
-        const px = (-dz / d) * 0.3, pz = (dx / d) * 0.3;
-        s.sight = [0, 1, -1, 2, -2].some((k) => (top > 1.6 && hooks.clear(at.x + k * px, floorY + top, at.z + k * pz, s.pos[0], fy + top, s.pos[2]))
-          || [1.45, 0.9, 0.3].some((h) => hooks.clear(at.x + k * px, oy, at.z + k * pz, s.pos[0], fy + h, s.pos[2])));
+        const px = (-dz / d) * 0.17, pz = (dx / d) * 0.17;
+        s.sight = [0, 1, -1].some((k) => hooks.clear(at.x, oy, at.z, s.pos[0] + k * px, fy, s.pos[2] + k * pz));
       }
       for (const s of list) {
         const dx = s.pos[0] - at.x, dz = s.pos[2] - at.z, d = Math.hypot(dx, dz);
@@ -538,6 +556,10 @@ async function main() {
   const collisionData = tour.collision
     ? fetch(resolve(tour.collision)).then((r) => (r.ok ? r.arrayBuffer() : null)).catch(() => null)
     : Promise.resolve(null);
+  // the tour's sight model: the walls that hide a 360 spot's ring (made with the spots; older tours have none)
+  const wallData = tour.screen && tour.spots?.length && !tour.spotsOff
+    ? fetch(resolve(tour.screen)).then((r) => (r.ok ? r.arrayBuffer() : null)).catch(() => null)
+    : Promise.resolve(null);
   const [pc, { default: RAPIER }] = await libs;
 
   // ---- PlayCanvas app
@@ -609,6 +631,18 @@ async function main() {
   } catch (e) { console.warn('Collision mesh failed to load:', e); }
   if (tris && tris.indices.length) world.createCollider(RAPIER.ColliderDesc.trimesh(tris.vertices, tris.indices));
   else world.createCollider(RAPIER.ColliderDesc.cuboid(1000, 0.05, 1000).setTranslation(0, -0.05, 0));
+
+  // a world of its own for the sight model: it is asked about lines of sight and never stands in a walker's way
+  let walls = null, sight = null;
+  try {
+    const buf = await wallData;
+    if (buf) walls = parseGlbTriangles(buf);
+    if (walls?.indices.length) {
+      sight = new RAPIER.World({ x: 0, y: 0, z: 0 });
+      sight.createCollider(RAPIER.ColliderDesc.trimesh(walls.vertices, walls.indices));
+      sight.step();
+    } else walls = null;
+  } catch (e) { console.warn('Sight model failed to load:', e); walls = null; sight = null; }
 
   let splatAsset = await loadSplat(await splatData, splatFile());
   const splat = new pc.Entity('splat');
@@ -694,13 +728,13 @@ async function main() {
   const spots = makeSpots(pc, app, tour, resolve, T, {
     touch, light: () => quality === 'light', off: qs.get('spots') === 'off',
     // is b in plain sight from a? (nothing of the building or its furniture on the straight line between them)
-    above: (x, y, z) => world.castRay(new RAPIER.Ray({ x, y, z }, { x: 0, y: 1, z: 0 }), 3, true, undefined, undefined, collider)?.timeOfImpact ?? null,
+    tris, walls,
     clear: (ax, ay, az, bx, by, bz) => {
       const dx = bx - ax, dy = by - ay, dz = bz - az, len = Math.hypot(dx, dy, dz);
       if (len < 0.3) return true;
-      const hit = world.castRay(new RAPIER.Ray({ x: ax, y: ay, z: az }, { x: dx / len, y: dy / len, z: dz / len }), len - 0.15, true,
-        undefined, undefined, collider);
-      return !hit;
+      const ray = new RAPIER.Ray({ x: ax, y: ay, z: az }, { x: dx / len, y: dy / len, z: dz / len });
+      if (world.castRay(ray, len - 0.15, true, undefined, undefined, collider)) return false;
+      return !(sight && sight.castRay(ray, len - 0.15, true));
     },
     place: (x, y, z) => place(x, y, z, yaw, pitch),
     setEye: (y) => { smoothEye = y; },
