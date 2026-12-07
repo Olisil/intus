@@ -15,7 +15,8 @@ What it does
   1. Reads the camera path from COLMAP (images.bin / images.txt).
   2. Finds which way is up and how high the camera was held (from the path and
      the splat itself), and where the floor is under the first camera.
-  3. Crops away everything far from where you walked (garden, street, haze).
+  3. Crops away everything far from where you walked (garden, street, haze), and gives plain walls and
+     ceilings one even hue where the training left pastel blotches (tools/calm.py).
   4. Levels the scene: Y up, metres, floor under the start point at y = 0,
      facing the direction you first walked.
   5. Compresses to SOG and builds a collision mesh with PlayCanvas splat-transform.
@@ -589,6 +590,7 @@ def main():
     ap.add_argument("--masks", type=Path, help="the dataset's masks folder: the person holding the camera is cut out of the 360 photos")
     ap.add_argument("--spots-zip", type=Path, help="a spots.zip made by tools/spots.py, for a splat whose frames are not here")
     ap.add_argument("--spots", choices=["auto", "off"], default="auto", help="360 spots: made when the frames or a spots.zip are given (auto), or never (off)")
+    ap.add_argument("--calm", choices=["auto", "off"], default="auto", help="plain walls and ceilings get one even hue (auto), or the splat is published as trained (off)")
     ap.add_argument("--spot-spacing", type=float, default=1.7, help="metres between 360 spots at least")
     ap.add_argument("--keep", action="store_true", help="keep intermediate files")
     ap.add_argument("--gpu", default="auto",
@@ -728,7 +730,18 @@ def main():
     log(f"Crop          keep {keep.sum():,} of {len(keep):,} "
         f"(path radius {a.crop} m, max blob {a.max_size} m) - removed {100 * (1 - keep.mean()):.0f}%")
     cropped = work / "cropped.ply"
-    write_ply(cropped, data[keep], header)
+    kept = data[keep]
+    if a.calm != "off":
+        # plain walls and ceilings: one hue per surface instead of pastel blotches that shift as you move (tools/calm.py)
+        try:
+            import calm
+            log("Plain surfaces (walls and ceilings get one even hue; light and shade stay)")
+            kept = calm.calm(kept, cams=np.array([to_train(c) for _, c, _ in imgs]), up=up, log=log)
+        except Exception as e:  # the tour is published as trained
+            log(f"  ! plain surfaces left as trained: {e}")
+            kept = data[keep]
+    write_ply(cropped, kept, header)
+    del kept
 
     # ---- 6. level with splat-transform (rotates spherical harmonics correctly)
     # Frames: splat-transform (and the PlayCanvas engine) work in "engine space", which is the
