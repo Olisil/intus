@@ -510,6 +510,41 @@ def process(job: dict, rep: Reporter) -> dict:
     return build_and_upload(job, rep, splat, sparse, site, t0, frames=dataset / "images", masks=dataset / "masks")
 
 
+# Flags of the training program that name files, folders, devices or commands: never taken from a tour's settings.
+TRAIN_FLAGS_REFUSED = {
+    "data", "data_format", "image_dir", "mask_dir", "depth_dir", "normal_dir", "colmap_recon_dir", "seed_pointcloud", "init_ply",
+    "output_dir_prefix", "output_dir_name", "finish_command", "device", "disable_viewer", "keep_viewer_alive", "accept_license", "lang",
+}
+
+
+def train_flags(s: dict, rep: Reporter) -> list[str]:
+    """Extra flags for `spirula train` from the tour's settings (Studio: Extra training settings), for tests.
+    They come last, so they win over the recipe's own (quality, haze clean-up)."""
+    words = str(s.get("trainFlags") or "").split()
+    out: list[str] = []
+    refused = False
+    for w in words:
+        if w.startswith("--"):
+            refused = w[2:].replace("-", "_").split("=")[0] in TRAIN_FLAGS_REFUSED
+            if refused:
+                rep.log(f"  ! extra training setting {w} is not allowed and was left out")
+                continue
+        elif refused or not out:
+            continue
+        if re.fullmatch(r"[A-Za-z0-9._,+=-]+", w):
+            out.append(w)
+    if out:
+        rep.log("  extra training settings: " + " ".join(out))
+    return out
+
+
+def flag_steps(extra: list[str]) -> int | None:
+    for i, w in enumerate(extra[:-1]):
+        if w.replace("_", "-") == "--num-iterations" and extra[i + 1].isdigit():
+            return int(extra[i + 1])
+    return None
+
+
 def run_step(st: dict, base: dict, videos: list[Path], dataset: Path, s: dict, q: dict, rep: Reporter):
     if st.get("for_each") == "video":
         for i, v in enumerate(videos):
@@ -520,8 +555,11 @@ def run_step(st: dict, base: dict, videos: list[Path], dataset: Path, s: dict, q
             rel = d.relative_to(dataset / "images")
             (dataset / "masks" / rel).mkdir(parents=True, exist_ok=True)
             run(fill(st["argv"], {**base, "dir": str(d), "rel": str(rel)}), rep)
+    elif st["step"] == "training":
+        extra = train_flags(s, rep)
+        run(fill(st["argv"], base) + extra, rep, total=flag_steps(extra) or q["steps"])
     else:
-        run(fill(st["argv"], base), rep, total=q["steps"] if st["step"] == "training" else None)
+        run(fill(st["argv"], base), rep)
 
 
 def publish(job: dict, rep: Reporter, files: list[Path], splats: list[Path], original, work: Path, site: Path, t0: float) -> dict:
