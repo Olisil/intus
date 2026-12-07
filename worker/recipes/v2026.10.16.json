@@ -1,0 +1,123 @@
+{
+  "spirula": "v2026.10.16",
+  "licences": "sam2=yes,gdino=yes,roma=yes",
+  "notes": [
+    "The Spirula command lines the worker runs for this version, mirroring the settings that gave the best Hemma dataset in Spirula Studio:",
+    "synchronized lenses, adaptive frame rate, blurry frames skipped, people masked with SAM 2.1 Base+ and Grounding DINO Tiny, depth and normals, then training.",
+    "{name} is filled in by worker.py; an item {?flag:text} is only used when that setting is on.",
+    "A new Spirula version gets its own copy of this file; check the flags against `spirula <tool> --help` of that version.",
+    "licences: Spirula asks before it loads SAM 2.1, Grounding DINO, RoMa v2 (with Meta's DINOv3 licence) and FlexGlue. Nassau accepted these for the service on 2026-11-27; the cloud has no window to click Accept in, so every step passes --accept-license.",
+    "--eval-lpips 0: the quality score after training would download ~800 MB of extra weights on every run; the tour does not use it.",
+    "Laid out and reconstructed as Spirula Studio does for a 360 video (see a Studio dataset's logs/prep_*.log): images/cam0 and images/cam1 with masks/cam0 and masks/cam1 beside them, `sfm auto <images> -o <dataset>` (input is the images folder, so masks are not taken for photos), --rig dual-fisheye=cam0,cam1, --camera-model thin-prism-fisheye, capture type individual (Studio's default).",
+    "After the people masks, `sam mask <images>` adds each 360 lens's dark border (Studio: 'cam0: border found -- 77% of the frame is kept'); it intersects with the masks already there. sam track numbers its masks; worker.py renames them to <frame>.png first.",
+    "2026.10.16 (the version of October 2026, kept selectable because it draws what lies outside a window more clearly): the same command lines as 2026.11.12 less what this version does not know: `sam extract --blur-reject` (so Skip blurry frames has no effect), `train --eval-lpips`, and the FlexGlue licence. Each remaining flag was checked against this version's own argument parser (2026-12-07); no job had run on it when this was written."
+  ],
+  "steps": [
+    {
+      "step": "frames",
+      "for_each": "video",
+      "argv": [
+        "{spirula}",
+        "sam",
+        "extract",
+        "{input}",
+        "-o",
+        "{images}/{stem}",
+        "--sync",
+        "--skip",
+        "{skip}",
+        "{?adaptive:--adaptive}",
+        "{?start:--start}",
+        "{?start:{start}}",
+        "{?end:--end}",
+        "{?end:{end}}"
+      ]
+    },
+    {
+      "step": "masks",
+      "when": "removePeople",
+      "for_each": "image_dir",
+      "argv": [
+        "{spirula}",
+        "sam",
+        "track",
+        "--model",
+        "{models}/sam2.1_hiera_base_plus_f16.ggml",
+        "--detector",
+        "gdino-tiny",
+        "--frames",
+        "{dir}",
+        "--out",
+        "{masks}/{rel}",
+        "--text",
+        "{removeText}",
+        "{?licences:--accept-license}",
+        "{?licences:{licences}}"
+      ]
+    },
+    {
+      "step": "masks",
+      "when": "hasVideo",
+      "argv": [
+        "{spirula}",
+        "sam",
+        "mask",
+        "{images}",
+        "{?licences:--accept-license}",
+        "{?licences:{licences}}"
+      ]
+    },
+    {
+      "step": "cameras",
+      "argv": [
+        "{spirula}",
+        "sfm",
+        "auto",
+        "{images}",
+        "-o",
+        "{dataset}",
+        "--quality",
+        "high",
+        "{@videoRigs}",
+        "{?licences:--accept-license}",
+        "{?licences:{licences}}"
+      ]
+    },
+    {
+      "step": "depth",
+      "when": "depth",
+      "argv": [
+        "{spirula}",
+        "geometry",
+        "{dataset}",
+        "{?licences:--accept-license}",
+        "{?licences:{licences}}"
+      ]
+    },
+    {
+      "step": "training",
+      "argv": [
+        "{spirula}",
+        "train",
+        "--data",
+        "{dataset}",
+        "--cap-max",
+        "{splats}",
+        "--num-iterations",
+        "{steps}",
+        "--floater-suppression",
+        "{floaters}",
+        "--output-dir-prefix",
+        "{outputs}",
+        "--output-dir-name",
+        "run",
+        "--disable-viewer",
+        "1",
+        "--keep-viewer-alive",
+        "0",
+        "{?licences:--accept-license}",
+        "{?licences:{licences}}"
+      ]
+    }
+  ]
+}
