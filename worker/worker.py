@@ -374,6 +374,17 @@ def find_sparse(dataset: Path) -> Path | None:
     return next((c for c in (dataset / "sparse" / "0", dataset / "sparse") if (c / "images.bin").exists() or (c / "images.txt").exists()), None)
 
 
+def trained_plys(outputs: Path) -> list[Path]:
+    """The trained splat's PLY files, oldest first. Spirula up to 2026.11.12 writes step-*.ckpt/splat.ply; from
+    2026.11.27 it writes <run>.ply (or <run>_step-<n>.ply) straight into the run folder."""
+    found = []
+    for p in outputs.rglob("*.ply"):
+        run = p.parent.name
+        if p.name == "splat.ply" or p.stem == run or re.fullmatch(re.escape(run) + r"_step-\d+", p.stem):
+            found.append(p)
+    return sorted(found, key=lambda p: p.stat().st_mtime)
+
+
 class TrainingPreviews:
     """While training runs, sends the newest checkpoint seen from above, at most every few minutes."""
 
@@ -386,7 +397,7 @@ class TrainingPreviews:
     def _loop(self):
         while not self.stop.wait(30):
             try:
-                plys = [p for p in self.outputs.rglob("splat.ply") if time.time() - p.stat().st_mtime > 15]
+                plys = [p for p in trained_plys(self.outputs) if time.time() - p.stat().st_mtime > 15]
             except Exception:
                 continue
             if not plys:
@@ -498,10 +509,10 @@ def process(job: dict, rep: Reporter) -> dict:
         elif st["step"] == "depth":
             send_preview(job, "depth", lambda: previews.depth(dataset, began), rep)
 
-    # 2. the trained splat: the newest checkpoint's splat.ply
-    plys = sorted(outputs.rglob("splat.ply"), key=lambda p: p.stat().st_mtime)
+    # 2. the trained splat: the newest checkpoint's PLY
+    plys = trained_plys(outputs)
     if not plys:
-        raise RuntimeError("Training finished without a splat.ply")
+        raise RuntimeError("Training finished without a splat PLY")
     splat = plys[-1]
     sparse = find_sparse(dataset)
     if not sparse:
