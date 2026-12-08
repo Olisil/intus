@@ -10,7 +10,8 @@
     "--eval-lpips 0: the quality score after training would download ~800 MB of extra weights on every run; the tour does not use it.",
     "Laid out and reconstructed as Spirula Studio does for a 360 video (see a Studio dataset's logs/prep_*.log): images/cam0 and images/cam1 with masks/cam0 and masks/cam1 beside them, `sfm auto <images> -o <dataset>` (input is the images folder, so masks are not taken for photos), --rig dual-fisheye=cam0,cam1, --camera-model thin-prism-fisheye, capture type individual (Studio's default).",
     "After the people masks, `sam mask <images>` adds each 360 lens's dark border (Studio: 'cam0: border found -- 77% of the frame is kept'); it intersects with the masks already there. sam track numbers its masks; worker.py renames them to <frame>.png first.",
-    "2026.11.27: the same command lines as 2026.11.12, each checked against this version's own --help and argument parser (2026-12-07). Training now writes <run>.ply and <run>.tar straight into the run folder instead of step-*.ckpt/splat.ply; worker.py finds either."
+    "2026.11.27: the same command lines as 2026.11.12, each checked against this version's own --help and argument parser (2026-12-07). Training now writes <run>.ply and <run>.tar straight into the run folder instead of step-*.ckpt/splat.ply; worker.py finds either.",
+    "Clear windows (2026-12-08): the seven training settings from --densify-loss-map-mode to --projective-depth-lr put the values of Spirula 2026.10.16 back for where new splats are placed and how weak ones are recycled. With this version's own defaults the view through windows and glass doors came out as a few large faint splats (milky glass); with these seven the Hemma test tour got clear windows and kept the quality indoors at High with depth and normals. Found by halving the full list of settings that changed between 2026.10.16 and 2026.11.12; the seven have not been narrowed further."
   ],
   "steps": [
     {
@@ -119,6 +120,20 @@
         "0",
         "{?licences:--accept-license}",
         "{?licences:{licences}}",
+        "--densify-loss-map-mode",
+        "ssim_cs",
+        "--densify-loss-map-power",
+        "4",
+        "--densify-score-power",
+        "0.4",
+        "--densify-accum-mode",
+        "avg",
+        "--dead-criterion",
+        "opacity",
+        "--noise-gate-peak-weight",
+        "0",
+        "--projective-depth-lr",
+        "0",
         "--eval-lpips",
         "0"
       ]
