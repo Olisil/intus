@@ -14,6 +14,7 @@ const base = import.meta.env.BASE_URL.replace(/\/?$/, '/');
 (function () {
   var h = location.hostname, q = new URLSearchParams(location.search);
   if (h === 'viztus.com' && !q.has('t') && !q.has('tour')) { location.replace('https://www.viztus.com/' + location.hash); return; }
+  if (h === 'www.viztus.com' && !q.has('t') && !q.has('tour')) return; // never back to viztus.com, which sends it here
   if (h === 'viztus.com' || h === 'localhost' || /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h) || /\.workers\.dev$/.test(h)) return;
   location.replace('https://viztus.com/' + location.search + location.hash);
 })();
