@@ -77,7 +77,7 @@ export class VisitRecorder {
     this.lastSend = performance.now();
     // Probe gets the browser's time zone name too: it only uses it to tell which country the visit is from, and doesn't store it.
     let zone = ''; try { zone = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch { /* no time zone, no country */ }
-    const withZone = zone ? plain.slice(0, -1) + ',"tz":' + JSON.stringify(zone) + '}' : body;
+    const withZone = zone ? plain.slice(0, -1) + ',"tz":' + JSON.stringify(zone) + '}' : plain;
     for (const url of this.urls) {
       const body = url.includes('/api/tour/') ? withZone : plain;
       try {
