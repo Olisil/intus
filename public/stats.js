@@ -69,13 +69,17 @@ export class VisitRecorder {
 
   send(final) {
     if (!this.dirty || this.dur < 3) return;
-    const body = JSON.stringify({
+    const plain = JSON.stringify({
       ...this.base, dur: Math.round(this.dur), q: this.quality, gyro: this.gyro, final: !!final,
       rooms: this.rooms, order: this.order, walk: this.walk, look: this.look, path: this.path,
     });
     this.dirty = false;
     this.lastSend = performance.now();
+    // Probe gets the browser's time zone name too: it only uses it to tell which country the visit is from, and doesn't store it.
+    let zone = ''; try { zone = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch { /* no time zone, no country */ }
+    const withZone = zone ? plain.slice(0, -1) + ',"tz":' + JSON.stringify(zone) + '}' : body;
     for (const url of this.urls) {
+      const body = url.includes('/api/tour/') ? withZone : plain;
       try {
         // text/plain keeps it a "simple" request: no preflight, and it survives the page closing
         if (!navigator.sendBeacon?.(url, new Blob([body], { type: 'text/plain' }))) {
