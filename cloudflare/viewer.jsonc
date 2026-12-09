@@ -7,7 +7,7 @@
   "assets": { "directory": "../dist" },
   "workers_dev": false,
   "routes": [
-    { "pattern": "viztus.com", "custom_domain": true },
-    { "pattern": "www.viztus.com", "custom_domain": true }
+    { "pattern": "viztus.com", "custom_domain": true }
+    // www.viztus.com is the public website in Webflow (DNS: CNAME to Webflow, not proxied).
   ]
 }

@@ -8,10 +8,12 @@ const base = import.meta.env.BASE_URL.replace(/\/?$/, '/');
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<!-- The viewer lives at viztus.com. Older links (nassau.se/intus?t=...) are sent there with the same tour. -->
+<!-- The viewer lives at viztus.com. Older links (nassau.se/intus?t=...) are sent there with the same tour.
+     viztus.com without a tour is the public website, which lives at www.viztus.com (Webflow). -->
 <script is:inline>
 (function () {
-  var h = location.hostname;
+  var h = location.hostname, q = new URLSearchParams(location.search);
+  if (h === 'viztus.com' && !q.has('t') && !q.has('tour')) { location.replace('https://www.viztus.com/' + location.hash); return; }
   if (h === 'viztus.com' || h === 'localhost' || /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h) || /\.workers\.dev$/.test(h)) return;
   location.replace('https://viztus.com/' + location.search + location.hash);
 })();
