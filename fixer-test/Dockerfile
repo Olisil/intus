@@ -14,6 +14,8 @@ RUN git clone --depth 1 https://github.com/nv-tlabs/Fixer.git /opt/Fixer
 # The Fixer model code imports cosmos_predict2 (NVIDIA Cosmos-Predict2); the base image does not ship it.
 RUN git clone --depth 1 https://github.com/nvidia-cosmos/cosmos-predict2.git /opt/cosmos-predict2
 ENV PYTHONPATH=/opt/cosmos-predict2:/opt/Fixer/src
+# Cosmos' Qwen text encoder asserts flash_attn; Fixer never uses the text encoder, so drop the assertion instead of compiling flash-attn.
+RUN sed -i 's/^\( *\)assert is_flash_attn_2_available().*/\1pass/' /opt/cosmos-predict2/imaginaire/networks/qwen2_5_vl.py && grep -n "is_flash_attn_2_available" /opt/cosmos-predict2/imaginaire/networks/qwen2_5_vl.py
 # Fail the build, with the real error, if Fixer's model code cannot be imported (cheaper than finding out on a GPU worker).
 RUN python -c "import pix2pix_turbo_nocond_cosmos_base_faster_tokenizer"
 # Pre-compile gsplat's CUDA extension for the 24 GB cards (Ampere 8.6, Ada 8.9) so the first job does not spend 4 minutes on it.
