@@ -28,4 +28,6 @@ jobs:
         with:
           context: fixer-test
           push: true
-          tags: ghcr.io/olisil/fixer-test:latest
+          tags: |
+            ghcr.io/olisil/fixer-test:latest
+            ghcr.io/olisil/fixer-test:v${{ github.run_number }}
