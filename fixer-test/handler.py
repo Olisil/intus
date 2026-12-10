@@ -34,7 +34,8 @@ def ensure_models():
     if not tok:
         raise RuntimeError("HF_TOKEN is not set on the endpoint (a Hugging Face token whose account has accepted the nvidia/Fixer licence)")
     MODELS.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["hf", "download", "nvidia/Fixer", "--local-dir", str(MODELS), "--token", tok], check=True)
+    from huggingface_hub import snapshot_download
+    snapshot_download("nvidia/Fixer", local_dir=str(MODELS), token=tok)
     if not ck.exists():
         raise RuntimeError(f"{ck} is missing after the download; the model files are laid out differently: {sorted(p.name for p in MODELS.rglob('*'))[:40]}")
     # the model code looks for the Cosmos tokenizer at /work/models/base/
