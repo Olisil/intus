@@ -11,6 +11,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl git ca-cer
 RUN python3 -m venv --system-site-packages /opt/venv && PIP_CONSTRAINT= /opt/venv/bin/pip install --no-cache-dir runpod requests pillow "huggingface_hub[cli]" gsplat
 ENV PATH=/opt/venv/bin:$PATH
 RUN git clone --depth 1 https://github.com/nv-tlabs/Fixer.git /opt/Fixer
+# The Fixer model code imports cosmos_predict2 (NVIDIA Cosmos-Predict2); the base image does not ship it.
+RUN git clone --depth 1 https://github.com/nvidia-cosmos/cosmos-predict2.git /opt/cosmos-predict2
+ENV PYTHONPATH=/opt/cosmos-predict2:/opt/Fixer/src
+# Fail the build, with the real error, if Fixer's model code cannot be imported (cheaper than finding out on a GPU worker).
+RUN python -c "import pix2pix_turbo_nocond_cosmos_base_faster_tokenizer"
+# Pre-compile gsplat's CUDA extension for the 24 GB cards (Ampere 8.6, Ada 8.9) so the first job does not spend 4 minutes on it.
+ENV TORCH_CUDA_ARCH_LIST="8.6;8.9"
+RUN python -c "import torch, gsplat.cuda._backend" || echo "gsplat precompile skipped"
 COPY handler.py /opt/handler.py
 WORKDIR /opt
 CMD ["/opt/venv/bin/python", "-u", "/opt/handler.py"]
