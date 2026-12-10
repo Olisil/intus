@@ -8,7 +8,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl git ca-cer
     && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y --no-install-recommends nodejs && rm -rf /var/lib/apt/lists/* \
     && npm install -g @playcanvas/splat-transform@3.10.3
 # A venv on top of the base's packages: the base pins some libraries (httpcore...) that runpod would otherwise clash with.
-RUN python3 -m venv --system-site-packages /opt/venv && /opt/venv/bin/pip install --no-cache-dir runpod requests pillow "huggingface_hub[cli]" gsplat
+RUN python3 -m venv --system-site-packages /opt/venv && PIP_CONSTRAINT= /opt/venv/bin/pip install --no-cache-dir runpod requests pillow "huggingface_hub[cli]" gsplat
 ENV PATH=/opt/venv/bin:$PATH
 RUN git clone --depth 1 https://github.com/nv-tlabs/Fixer.git /opt/Fixer
 COPY handler.py /opt/handler.py
