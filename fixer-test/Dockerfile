@@ -11,13 +11,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl git ca-cer
 RUN python3 -m venv --system-site-packages /opt/venv && PIP_CONSTRAINT= /opt/venv/bin/pip install --no-cache-dir runpod requests pillow "huggingface_hub[cli]" gsplat
 ENV PATH=/opt/venv/bin:$PATH
 RUN git clone --depth 1 https://github.com/nv-tlabs/Fixer.git /opt/Fixer
-# The Fixer model code imports cosmos_predict2 (NVIDIA Cosmos-Predict2); the base image does not ship it.
-RUN git clone --depth 1 https://github.com/nvidia-cosmos/cosmos-predict2.git /opt/cosmos-predict2
-ENV PYTHONPATH=/opt/cosmos-predict2:/opt/Fixer/src
-# Cosmos' Qwen text encoder asserts flash_attn; Fixer never uses the text encoder, so drop the assertion instead of compiling flash-attn.
-RUN sed -i 's/^\( *\)assert is_flash_attn_2_available().*/\1pass/' /opt/cosmos-predict2/imaginaire/networks/qwen2_5_vl.py && grep -n "is_flash_attn_2_available" /opt/cosmos-predict2/imaginaire/networks/qwen2_5_vl.py
+# Fixer's own recipe (Dockerfile.cosmos in nv-tlabs/Fixer): cosmos-predict2 1.0.9 from PyPI without deps, then requirements.txt + torchmetrics.
+ENV PYTHONPATH=/opt/Fixer/src
+RUN PIP_CONSTRAINT= /opt/venv/bin/pip install --no-cache-dir --no-deps "cosmos-predict2==1.0.9" \
+ && PIP_CONSTRAINT= /opt/venv/bin/pip install --no-cache-dir -r /opt/Fixer/requirements.txt \
+ && PIP_CONSTRAINT= /opt/venv/bin/pip install --no-cache-dir "torchmetrics[image]"
+# If the Cosmos text encoder still asserts flash_attn (Fixer never uses it), drop that assertion.
+RUN F=$(find /opt/venv /usr/local/lib -path "*imaginaire/networks/qwen2_5_vl.py" 2>/dev/null | head -1); \
+    if [ -n "$F" ]; then sed -i 's/^\( *\)assert is_flash_attn_2_available().*/\1pass/' "$F"; echo "patched $F"; fi
 # Fail the build, with the real error, if Fixer's model code cannot be imported (cheaper than finding out on a GPU worker).
-RUN python -c "import pix2pix_turbo_nocond_cosmos_base_faster_tokenizer"
+RUN python -c "import natsort, lpips, transformer_engine, pix2pix_turbo_nocond_cosmos_base_faster_tokenizer"
 # Pre-compile gsplat's CUDA extension for the 24 GB cards (Ampere 8.6, Ada 8.9) so the first job does not spend 4 minutes on it.
 ENV TORCH_CUDA_ARCH_LIST="8.6;8.9"
 RUN python -c "import torch, gsplat.cuda._backend" || echo "gsplat precompile skipped"

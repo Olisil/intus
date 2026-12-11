@@ -153,7 +153,7 @@ def handler(event):
     after = WORK / "after"
     subprocess.run([sys.executable, str(FIXER_SRC / "src" / "inference_pretrained_model.py"), "--model", str(MODELS / "pretrained" / "pretrained_fixer.pkl"),
                     "--input", str(before), "--output", str(after), "--timestep", str(timestep)], check=True, cwd=str(FIXER_SRC),
-                   env={**os.environ, "PYTHONPATH": "/opt/cosmos-predict2:/opt/Fixer/src"})
+                   env={**os.environ, "PYTHONPATH": "/opt/Fixer/src"})
     pairs, diffs = [], []
     for p in sorted(before.glob("*.png")):
         a = after / p.name
