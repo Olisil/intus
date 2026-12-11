@@ -577,6 +577,7 @@ def main():
     ap.add_argument("--min-opacity", type=float, default=0.01)
     ap.add_argument("--spawn", type=int, default=0, help="index along the path to start from (0 = first frame)")
     ap.add_argument("--eye-height", type=float, default=1.6)
+    ap.add_argument("--scale-to-eye", action="store_true", help="the model has no real-world scale (an ordinary film has no motion sensor): scale it so the camera's median height above the floor equals --eye-height")
     ap.add_argument("--no-collision", action="store_true", help="skip building collision.glb")
     ap.add_argument("--no-map", action="store_true", help="skip the floor plan (rooms and plan pictures)")
     ap.add_argument("--fresh-rooms", action="store_true", help="detect the rooms again, even if they were edited in the studio")
@@ -697,6 +698,22 @@ def main():
     cam_height = float(np.median(floor_d))
     feet_w = path_pts - floor_d[:, None] * up
     log(f"Camera height {cam_height:.2f} m above the floor (median; {floor_d.min():.2f}-{floor_d.max():.2f})")
+    if a.scale_to_eye and cam_height > 1e-6:
+        # No motion sensor, so the reconstruction's units are arbitrary. Take the camera to have been held at eye height.
+        kscale = a.eye_height / cam_height
+        log(f"Scale         x{kscale:.3f} so the camera is {a.eye_height:g} m above the floor (no motion sensor to give the real scale)")
+        for c in ("x", "y", "z"):
+            data[c] = (np.asarray(data[c], np.float64) * kscale).astype(data[c].dtype)
+        for c in ("scale_0", "scale_1", "scale_2"):
+            data[c] = (np.asarray(data[c], np.float64) + math.log(kscale)).astype(data[c].dtype)
+        scales_lin = scales_lin * kscale
+        xyz = xyz * kscale
+        size = size * kscale
+        path_pts = path_pts * kscale
+        floor_d = floor_d * kscale
+        feet_w = feet_w * kscale
+        cam_height = a.eye_height
+        to_train = lambda c, _t=to_train: kscale * _t(c)
     if not 0.9 < cam_height < 2.4:
         log("  ! unusual camera height - check the scale/up axis in the viewer (?edit)")
 

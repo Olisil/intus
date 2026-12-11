@@ -552,6 +552,7 @@ def process(job: dict, rep: Reporter) -> dict:
     if perspective_only:
         # no 360 spots from an ordinary film: a spot is a panorama, and a perspective film has none to give
         job["settings"]["makeSpots"] = False
+        job["settings"]["scaleToEye"] = True    # no motion sensor: the metre is unknown, so the camera is taken to be at eye height
         rep.log("  ordinary film: no 360 photos are picked out of it")
         return build_and_upload(job, rep, splat, sparse, site, t0)
     return build_and_upload(job, rep, splat, sparse, site, t0, frames=dataset / "images", masks=dataset / "masks")
@@ -649,6 +650,8 @@ def publish_options(s: dict) -> list:
         out.append("--fresh-rooms")
     if s.get("maxSize"):
         out.append(f"--max-size={float(s['maxSize'])}")
+    if s.get("scaleToEye"):
+        out.append("--scale-to-eye")
     if s.get("makeSpots") is False:             # "Pick out 360 photos" unticked in Viztus Studio
         out.append("--spots=off")
     return out
