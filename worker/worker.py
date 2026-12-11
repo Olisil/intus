@@ -321,15 +321,16 @@ def download(job: dict, f: dict, dest: Path, rep: Reporter):
     raise RuntimeError(f"Could not download {f['name']}")
 
 
-def upload_output(job: dict, path: Path, rep: Reporter):
+def upload_output(job: dict, path: Path, rep: Reporter, kind: str = ""):
+    """kind="dataset" keeps the file privately (the saved dataset); otherwise it is a published tour file."""
     name, size = path.name, path.stat().st_size
-    q = f"job={job['id']}&worker={NAME}&name={name}"
+    q = f"job={job['id']}&worker={NAME}&name={name}" + (f"&kind={kind}" if kind else "")
     if size <= SINGLE_MAX:
         with open(path, "rb") as fh:
             r = api("PUT", f"output?{q}", data=fh, headers={"content-length": str(size)}, timeout=600)
         r.raise_for_status()
         return
-    up = api("POST", "output-start", json={"job": job["id"], "worker": NAME, "name": name}).json()["upload"]
+    up = api("POST", f"output-start?kind={kind}" if kind else "output-start", json={"job": job["id"], "worker": NAME, "name": name}).json()["upload"]
     parts = []
     with open(path, "rb") as fh:
         n = 0
@@ -338,7 +339,24 @@ def upload_output(job: dict, path: Path, rep: Reporter):
             r = api("PUT", f"output-part?{q}&upload={up}&n={n}", data=chunk, timeout=600)
             r.raise_for_status()
             parts.append(r.json())
-    api("POST", "output-complete", json={"job": job["id"], "worker": NAME, "name": name, "upload": up, "parts": parts}).raise_for_status()
+    api("POST", f"output-complete?kind={kind}" if kind else "output-complete", json={"job": job["id"], "worker": NAME, "name": name, "upload": up, "parts": parts}).raise_for_status()
+
+
+def save_dataset(job: dict, dataset: Path, rep: Reporter):
+    """Keeps what the Spirula steps before training made (pictures, masks, cameras, depth) in the private store, so
+    that a later training (a newer Spirula, extra Fixer views) starts from here instead of from the video."""
+    tar = dataset.parent / "dataset.tar"
+    try:
+        rep.log("Saving the dataset (pictures, cameras, depth) privately, for later re-runs")
+        subprocess.run(["tar", "-cf", str(tar), "-C", str(dataset), "."], check=True)
+        upload_output(job, tar, rep, kind="dataset")
+        rep.log(f"  saved {tar.stat().st_size / 1e6:.0f} MB")
+    except Cancelled:
+        raise
+    except Exception as e:      # a lost copy must not lose the tour
+        rep.log(f"  could not save the dataset ({e}); continuing")
+    finally:
+        tar.unlink(missing_ok=True)
 
 
 def ensure_vulkan(rep: Reporter):
@@ -513,6 +531,8 @@ def process(job: dict, rep: Reporter) -> dict:
         when = st.get("when")
         if when and not base.get(when):
             continue
+        if st["step"] == "training" and s.get("saveDataset", True) and find_sparse(dataset):
+            save_dataset(job, dataset, rep)
         rep.set(st["step"], 0.3 if st["step"] == "frames" else 0.0)
         began = time.time()
         watcher = TrainingPreviews(job, outputs, find_sparse(dataset), rep) if st["step"] == "training" else None
