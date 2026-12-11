@@ -780,7 +780,7 @@ def process(job: dict, rep: Reporter) -> dict:
     if not sparse:
         raise RuntimeError("No camera positions (sparse/0) in the dataset")
     send_preview(job, "training", lambda: previews.splat(splat, sparse, read_cams, pt.read_ply, pt.load_scene_transform), rep)
-    if s.get("saveDataset", True) and not resume and not s.get("useFixer"):
+    if s.get("saveDataset", True) and not s.get("useFixer"):
         save_base(job, splat, sparse, work, rep)
     if perspective_only:
         # no 360 spots from an ordinary film: a spot is a panorama, and a perspective film has none to give
