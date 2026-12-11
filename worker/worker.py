@@ -405,6 +405,47 @@ def fetch_dataset(job: dict, dataset: Path, work: Path, rep: Reporter) -> dict:
         return {}
 
 
+def diagnose_dataset(dataset: Path, rep: Reporter):
+    """For development: what a saved dataset looks like and what the training program accepts, written to the log."""
+    from collections import Counter
+    for d in sorted({p.parent for p in dataset.rglob("*") if p.is_file()}):
+        rel = d.relative_to(dataset)
+        if len(rel.parts) > 3:
+            continue
+        fs = sorted(f for f in d.iterdir() if f.is_file())
+        ext = Counter(f.suffix.lower() for f in fs)
+        sample = ", ".join(f"{f.name} ({f.stat().st_size // 1024} kB)" for f in fs[:2])
+        rep.log(f"  {rel or '.'}: {len(fs)} files {dict(ext)}  e.g. {sample}")
+    sp = find_sparse(dataset)
+    if sp:
+        for f in sorted(sp.iterdir()):
+            rep.log(f"  sparse file {f.name}: {f.stat().st_size} bytes")
+        if (sp / "cameras.bin").exists():
+            import struct
+            b = (sp / "cameras.bin").read_bytes()
+            n = struct.unpack_from("<Q", b, 0)[0]
+            off, models = 8, []
+            for _ in range(min(n, 8)):
+                cid, model, w, h = struct.unpack_from("<iiQQ", b, off)
+                npar = {0: 3, 1: 4, 2: 4, 3: 5, 4: 8, 5: 8, 6: 12, 7: 5, 8: 4, 9: 5, 10: 12}.get(model, 0)
+                models.append((cid, model, w, h))
+                off += 24 + 8 * npar
+            rep.log(f"  cameras.bin: {n} cameras (id, model, w, h): {models}")
+        try:
+            imgs = read_cams(sp)
+            rep.log(f"  images: {len(imgs)}; first: {[i[0] for i in list(imgs)[:3]]}")
+        except Exception as e:
+            rep.log(f"  could not read the images file: {e}")
+    for argv in ([SPIRULA, "train", "--help"], [SPIRULA, "geometry", "--help"], [SPIRULA, "--help"]):
+        try:
+            r = subprocess.run(argv, capture_output=True, text=True, timeout=120)
+            txt = (r.stdout + r.stderr)
+            keep = [l for l in txt.splitlines() if re.search(r"depth|normal|mask|data|image|extra|pose|camera|sparse|colmap|format", l, re.I)]
+            rep.log(f"== {' '.join(argv[1:])}: {len(txt.splitlines())} lines; relevant:\n" + "\n".join(keep[:70]))
+        except Exception as e:
+            rep.log(f"  {' '.join(argv)} failed: {e}")
+
+
 def ensure_vulkan(rep: Reporter):
     """Spirula runs on Vulkan through the NVIDIA driver. Some GPU machines mount the driver's Vulkan library
     somewhere other than the image expects; find it and point the loader at it. Stops the job with a clear
@@ -526,6 +567,10 @@ def process(job: dict, rep: Reporter) -> dict:
     meta: dict = {}
     if resume:
         meta = fetch_dataset(job, dataset, work, rep)
+        if s.get("diagnose"):
+            diagnose_dataset(dataset, rep)
+            rep.flush()
+            raise RuntimeError("Diagnosis finished: no tour was made")
 
     base = {
         "spirula": SPIRULA, "models": MODELS, "dataset": str(dataset), "images": str(dataset / "images"), "masks": str(dataset / "masks"),
