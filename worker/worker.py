@@ -360,6 +360,113 @@ def save_dataset(job: dict, dataset: Path, rep: Reporter, meta: dict | None = No
         tar.unlink(missing_ok=True)
 
 
+def fetch_saved(job: dict, name: str, dest: Path, rep: Reporter) -> None:
+    """One of the tour's private saved files (dataset.tar, base.tar, extras.tar) into dest, resumable."""
+    url = f"{API}/dataset?job={job['id']}&worker={NAME}&name={name}"
+    have = dest.stat().st_size if dest.exists() else 0
+    total = None
+    for attempt in range(8):
+        try:
+            headers = {"range": f"bytes={have}-"} if have else {}
+            with S.get(url, headers=headers, stream=True, timeout=120) as r:
+                if r.status_code == 404:
+                    raise RuntimeError(f"This tour has no saved {name}")
+                if r.status_code == 416:
+                    return
+                r.raise_for_status()
+                cr = r.headers.get("content-range", "")
+                total = int(cr.split("/")[-1]) if "/" in cr else int(r.headers.get("content-length", 0)) + have
+                with open(dest, "ab" if have else "wb") as out:
+                    for chunk in r.iter_content(8 * 1024 * 1024):
+                        out.write(chunk)
+                        have += len(chunk)
+                        rep.frac = 0.3 * have / max(1, total)
+                        rep.check()
+            if total is None or have >= total:
+                return
+        except (Cancelled, RuntimeError):
+            raise
+        except Exception as e:
+            rep.log(f"  download interrupted at {have / 1e6:.0f} MB ({e}); resuming")
+            time.sleep(5 * (attempt + 1))
+    raise RuntimeError(f"Could not fetch the saved {name}")
+
+
+def save_base(job: dict, splat: Path, sparse: Path, work: Path, rep: Reporter):
+    """The first training's splat, its scene transform and the camera files, for the Fixer worker (it renders new
+    views from the splat at positions given in the cameras' frame). Private, like the dataset."""
+    d = work / "base"
+    try:
+        shutil.rmtree(d, ignore_errors=True)
+        (d / "sparse").mkdir(parents=True)
+        shutil.copy2(splat, d / "splat.ply")
+        tf = pt.load_scene_transform(splat)[3]
+        if tf:
+            shutil.copy2(tf, d / "scene_transform.json")
+        for f in sparse.iterdir():
+            if f.is_file() and f.stat().st_size < 200_000_000:
+                shutil.copy2(f, d / "sparse" / f.name)
+        tar = work / "base.tar"
+        subprocess.run(["tar", "-cf", str(tar), "-C", str(d), "."], check=True)
+        upload_output(job, tar, rep, kind="dataset")
+        rep.log(f"  saved the trained splat for the Fixer worker ({tar.stat().st_size / 1e6:.0f} MB)")
+        tar.unlink(missing_ok=True)
+    except Cancelled:
+        raise
+    except Exception as e:
+        rep.log(f"  could not save the splat for Fixer ({e}); continuing")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def apply_extras(job: dict, dataset: Path, work: Path, rep: Reporter) -> int:
+    """Adds the Fixer worker's extra views to the dataset as ordinary pinhole cameras with known poses (no 2D points)."""
+    tar = work / "extras.tar"
+    fetch_saved(job, "extras.tar", tar, rep)
+    ex = work / "extras"
+    shutil.rmtree(ex, ignore_errors=True)
+    ex.mkdir(parents=True)
+    subprocess.run(["tar", "-xf", str(tar), "-C", str(ex)], check=True)
+    tar.unlink(missing_ok=True)
+    info = json.loads((ex / "extras.json").read_text())
+    sp = find_sparse(dataset)
+    if not sp or not (sp / "images.bin").exists() or not (sp / "cameras.bin").exists():
+        raise RuntimeError("The saved dataset has no binary camera files to add the Fixer views to")
+    import struct
+    cams = (sp / "cameras.bin").read_bytes()
+    ncam = struct.unpack_from("<Q", cams, 0)[0]
+    off, cid_max = 8, 0
+    for _ in range(ncam):
+        cid, model, w, h = struct.unpack_from("<iiQQ", cams, off)
+        npar = {0: 3, 1: 4, 2: 4, 3: 5, 4: 8, 5: 8, 6: 12, 7: 5, 8: 4, 9: 5, 10: 12}[model]
+        off += 24 + 8 * npar
+        cid_max = max(cid_max, cid)
+    new_cid = cid_max + 1
+    c = info["camera"]
+    cams = struct.pack("<Q", ncam + 1) + cams[8:] + struct.pack("<iiQQ4d", new_cid, 1, int(c["w"]), int(c["h"]), c["f"], c["f"], c["w"] / 2, c["h"] / 2)
+    imgs = (sp / "images.bin").read_bytes()
+    nimg = struct.unpack_from("<Q", imgs, 0)[0]
+    off, iid_max = 8, 0
+    for _ in range(nimg):
+        iid = struct.unpack_from("<i", imgs, off)[0]
+        iid_max = max(iid_max, iid)
+        off += 64
+        end = imgs.index(b"\0", off)
+        off = end + 1
+        npts = struct.unpack_from("<Q", imgs, off)[0]
+        off += 8 + 24 * npts
+    out_dir = dataset / "images" / "fixer"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    add = b""
+    for k, im in enumerate(info["images"]):
+        shutil.copy2(ex / "images" / im["file"], out_dir / im["file"])
+        add += struct.pack("<i4d3di", iid_max + 1 + k, *im["qvec"], *im["tvec"], new_cid) + f"fixer/{im['file']}".encode() + b"\0" + struct.pack("<Q", 0)
+    (sp / "cameras.bin").write_bytes(cams)
+    (sp / "images.bin").write_bytes(struct.pack("<Q", nimg + len(info["images"])) + imgs[8:] + add)
+    rep.log(f"  added {len(info['images'])} Fixer views as camera {new_cid} (pinhole {c['w']}x{c['h']})")
+    return len(info["images"])
+
+
 def fetch_dataset(job: dict, dataset: Path, work: Path, rep: Reporter) -> dict:
     """Brings back the dataset saved by an earlier processing of this tour (pictures, masks, cameras, depth) so only
     the later steps run again. Resumable like an input download. Returns the small meta file saved with it."""
@@ -567,6 +674,8 @@ def process(job: dict, rep: Reporter) -> dict:
     meta: dict = {}
     if resume:
         meta = fetch_dataset(job, dataset, work, rep)
+        if s.get("useFixer"):
+            n_extra = apply_extras(job, dataset, work, rep)
         if s.get("diagnose"):
             diagnose_dataset(dataset, rep)
             rep.flush()
@@ -671,6 +780,8 @@ def process(job: dict, rep: Reporter) -> dict:
     if not sparse:
         raise RuntimeError("No camera positions (sparse/0) in the dataset")
     send_preview(job, "training", lambda: previews.splat(splat, sparse, read_cams, pt.read_ply, pt.load_scene_transform), rep)
+    if s.get("saveDataset", True) and not resume and not s.get("useFixer"):
+        save_base(job, splat, sparse, work, rep)
     if perspective_only:
         # no 360 spots from an ordinary film: a spot is a panorama, and a perspective film has none to give
         job["settings"]["makeSpots"] = False
