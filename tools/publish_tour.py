@@ -698,13 +698,13 @@ def main():
         # may look in the wrong place. Try the scene at several sizes; the one whose floor lies closest to eye height wins,
         # then the scale is refined so the camera is exactly --eye-height above the floor.
         best = None
-        for t in 2.0 ** np.arange(-4, 4.01, 0.5):
+        # the units as they are first, then ever further from them: a floor found at the model's own size is the likeliest
+        # real one (a far larger or smaller size can make a table or a plant bed look like a floor)
+        for t in sorted(2.0 ** np.arange(-4, 4.01, 0.5), key=lambda v: abs(math.log(v))):
             fd = floor_under_path(path_pts * t, xyz * t, opacity, scales_lin * t, quats, up, log=lambda *_: None)
-            if fd is None:
-                continue
-            err = abs(math.log(float(np.median(fd)) / a.eye_height))
-            if best is None or err < best[0]:
-                best = (err, t, fd)
+            if fd is not None:
+                best = (0, t, fd)
+                break
         if best is not None:
             _, t, fd = best
             kscale = t * a.eye_height / float(np.median(fd))
@@ -712,6 +712,7 @@ def main():
         else:
             log("Scale         no floor found at any size; the model is kept as it is and the camera is taken to be at eye height")
         if kscale != 1.0:
+            data = data.copy()   # the PLY is read read-only
             for c in ("x", "y", "z"):
                 data[c] = (np.asarray(data[c], np.float64) * kscale).astype(data[c].dtype)
             for c in ("scale_0", "scale_1", "scale_2"):
