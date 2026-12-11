@@ -23,7 +23,7 @@
         "{input}",
         "-o",
         "{images}/{stem}",
-        "--sync",
+        "{?sync:--sync}",
         "--skip",
         "{skip}",
         "{?adaptive:--adaptive}",
@@ -57,7 +57,7 @@
     },
     {
       "step": "masks",
-      "when": "hasVideo",
+      "when": "has360",
       "argv": [
         "{spirula}",
         "sam",

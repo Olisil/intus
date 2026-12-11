@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Intus GPU worker: turns uploaded 360 video / photos into a published walkable tour.
+Intus GPU worker: turns uploaded 360 video, ordinary video (phone, D5 render) or photos into a published walkable tour.
 
 It talks only to Intus admin (Probe) over HTTPS with the worker key; it never needs storage keys.
   1. claims a queued job (or the job it was started for)
@@ -196,6 +196,24 @@ def video_fps(path: Path) -> float:
         return float(a) / float(b) if float(b) else 30.0
     except Exception:
         return 30.0
+
+
+def is_360_video(path: Path) -> bool:
+    """A 360 camera's file (Osmo 360 .osv, Insta360 .insv/.360), or a film with two video streams (two lenses in one file),
+    or a 2:1 equirectangular picture. Everything else (a phone, a render from D5...) is an ordinary perspective film."""
+    if path.suffix.lower() in (".osv", ".insv", ".360"):
+        return True
+    try:
+        r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "stream=width,height",
+                            "-of", "json", str(path)], capture_output=True, text=True, timeout=60)
+        streams = json.loads(r.stdout or "{}").get("streams", [])
+        if len(streams) >= 2:
+            return True
+        if streams and streams[0].get("height"):
+            return abs(streams[0]["width"] / streams[0]["height"] - 2.0) < 0.05
+    except Exception:
+        pass
+    return False
 
 
 def image_dirs(root: Path) -> list[Path]:
@@ -452,11 +470,18 @@ def process(job: dict, rep: Reporter) -> dict:
         for p in photos:
             shutil.copy2(p, dataset / "images" / "photos" / original(p))
 
+    video360 = [v for v in videos if is_360_video(v)]
+    flat = [v for v in videos if v not in video360]
+    for v in videos:
+        rep.log(f"  {original(v)}: {'360 video (two fisheye lenses)' if v in video360 else 'ordinary perspective film'}")
+
     def video_rigs() -> list[str]:
-        """As Spirula Studio sets up a 360 video: the two lenses (cam0, cam1) are one dual-fisheye rig,
-        and every lens is a thin-prism fisheye. Photos keep the default lens model."""
+        """360 video is set up as Spirula Studio does it: the two lenses (cam0, cam1) are one dual-fisheye rig and every
+        lens is a thin-prism fisheye. Ordinary perspective film (a phone, a render) and photos keep Spirula's default
+        lens model and get no rig."""
         images = dataset / "images"
         lenses = sorted(d.name for d in images.iterdir() if d.is_dir() and d.name != "photos") if images.exists() else []
+        fisheye = [d for d in lenses if re.fullmatch(r"(v\d+-)?cam\d+", d)]
         args = []
         for i in range(1, len(videos) + 1):
             pre = "" if len(videos) == 1 else f"v{i}-"
@@ -465,18 +490,21 @@ def process(job: dict, rep: Reporter) -> dict:
         # The video's motion sensor tells the reconstruction which way is up and how big a metre is (Studio does
         # the same through its manifest). Without it the model comes out in an arbitrary frame: a tour once
         # came out upside down with the camera "0.59 m above the floor". Frames keep their source index as name.
-        if len(videos) == 1 and not photos:
+        # Only a 360 camera's file has one; a render or an ordinary film has none, and asking for it stops the run.
+        if len(videos) == 1 and not photos and video360:
             args += ["--telemetry", str(videos[0])]
-        elif videos:
+        elif video360:
             rep.log("  several videos (or photos too): the motion sensor is not used; up and scale come from the pictures")
-        if lenses and not photos:
+        if fisheye and not photos and not flat:
             args += ["--camera-model", "thin-prism-fisheye"]
         else:
-            for lens in lenses:
+            for lens in fisheye:
                 args += ["--camera-model", f"{lens}=thin-prism-fisheye"]
         return args
 
     base["hasVideo"] = bool(videos)
+    base["has360"] = bool(video360)        # the lens-border mask (sam mask) only exists for 360 lenses
+    perspective_only = bool(flat) and not video360 and not photos
     for st in recipe["steps"]:
         base["videoRigs"] = video_rigs()
         when = st.get("when")
@@ -518,6 +546,11 @@ def process(job: dict, rep: Reporter) -> dict:
     if not sparse:
         raise RuntimeError("No camera positions (sparse/0) in the dataset")
     send_preview(job, "training", lambda: previews.splat(splat, sparse, read_cams, pt.read_ply, pt.load_scene_transform), rep)
+    if perspective_only:
+        # no 360 spots from an ordinary film: a spot is a panorama, and a perspective film has none to give
+        job["settings"]["makeSpots"] = False
+        rep.log("  ordinary film: no 360 photos are picked out of it")
+        return build_and_upload(job, rep, splat, sparse, site, t0)
     return build_and_upload(job, rep, splat, sparse, site, t0, frames=dataset / "images", masks=dataset / "masks")
 
 
@@ -560,7 +593,7 @@ def run_step(st: dict, base: dict, videos: list[Path], dataset: Path, s: dict, q
     if st.get("for_each") == "video":
         for i, v in enumerate(videos):
             skip = max(1, round(video_fps(v) / max(0.5, float(s["fps"]))))
-            run(fill(st["argv"], {**base, "input": str(v), "stem": f"v{i + 1}", "skip": str(skip)}), rep)
+            run(fill(st["argv"], {**base, "input": str(v), "stem": f"v{i + 1}", "skip": str(skip), "sync": is_360_video(v)}), rep)
     elif st.get("for_each") == "image_dir":
         for d in image_dirs(dataset / "images"):
             rel = d.relative_to(dataset / "images")
