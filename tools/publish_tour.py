@@ -578,6 +578,7 @@ def main():
     ap.add_argument("--spawn", type=int, default=0, help="index along the path to start from (0 = first frame)")
     ap.add_argument("--eye-height", type=float, default=1.6)
     ap.add_argument("--scale-to-eye", action="store_true", help="the model has no real-world scale (an ordinary film has no motion sensor): scale it so the camera's median height above the floor equals --eye-height")
+    ap.add_argument("--camera-height", type=float, default=0, help="with --scale-to-eye: the camera's real height above the floor in metres (default: --eye-height)")
     ap.add_argument("--no-collision", action="store_true", help="skip building collision.glb")
     ap.add_argument("--no-map", action="store_true", help="skip the floor plan (rooms and plan pictures)")
     ap.add_argument("--fresh-rooms", action="store_true", help="detect the rooms again, even if they were edited in the studio")
@@ -697,6 +698,7 @@ def main():
         # No motion sensor, so the model's units are arbitrary and the floor search (which looks 0.4-2.6 m below the camera)
         # may look in the wrong place. Try the scene at several sizes; the one whose floor lies closest to eye height wins,
         # then the scale is refined so the camera is exactly --eye-height above the floor.
+        target = a.camera_height or a.eye_height
         best = None
         # the units as they are first, then ever further from them: a floor found at the model's own size is the likeliest
         # real one (a far larger or smaller size can make a table or a plant bed look like a floor)
@@ -707,8 +709,8 @@ def main():
                 break
         if best is not None:
             _, t, fd = best
-            kscale = t * a.eye_height / float(np.median(fd))
-            log(f"Scale         x{kscale:.3f} so the camera is {a.eye_height:g} m above the floor (no motion sensor to give the real scale)")
+            kscale = t * target / float(np.median(fd))
+            log(f"Scale         x{kscale:.3f} so the camera is {target:g} m above the floor (no motion sensor to give the real scale)")
         else:
             log("Scale         no floor found at any size; the model is kept as it is and the camera is taken to be at eye height")
         if kscale != 1.0:
@@ -724,7 +726,7 @@ def main():
             to_train = lambda c, _t=to_train: kscale * _t(c)
     floor_d = floor_under_path(path_pts, xyz, opacity, scales_lin, quats, up, log=log)
     if floor_d is None and a.scale_to_eye:
-        floor_d = np.full(len(path_pts), a.eye_height)   # last resort: the floor is one eye height below the camera
+        floor_d = np.full(len(path_pts), target)   # last resort: the floor is as far below the camera as it was said to be
         log("Floor         not found in the splat; assumed one eye height below the camera")
     if floor_d is None:
         sys.exit("No floor found below the camera path. Re-run with --up (try +z, -z, +y or -y).")

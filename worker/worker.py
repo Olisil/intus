@@ -652,6 +652,8 @@ def publish_options(s: dict) -> list:
         out.append(f"--max-size={float(s['maxSize'])}")
     if s.get("scaleToEye"):
         out.append("--scale-to-eye")
+        if s.get("cameraHeight"):
+            out.append(f"--camera-height={float(s['cameraHeight'])}")
     if s.get("makeSpots") is False:             # "Pick out 360 photos" unticked in Viztus Studio
         out.append("--spots=off")
     return out
