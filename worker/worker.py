@@ -153,8 +153,11 @@ def run(argv: list[str], rep: Reporter, cwd: Path | None = None, total: int | No
     p = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
                          start_new_session=True, errors="replace")
     frac_re = re.compile(r"(\d+)\s*/\s*(\d+)")
+    result = ""
     for line in p.stdout:  # type: ignore[union-attr]
         rep.log(line)
+        if "RESULT:" in line:
+            result = line.split("RESULT:", 1)[1].strip()
         for a, b in frac_re.findall(line.replace(",", "")):
             a, b = int(a), int(b)
             if b > 0 and a <= b and (total is None or b == total):
@@ -165,7 +168,7 @@ def run(argv: list[str], rep: Reporter, cwd: Path | None = None, total: int | No
             raise Cancelled()
     code = p.wait()
     if code != 0:
-        raise RuntimeError(f"{Path(argv[0]).name} {argv[1] if len(argv) > 1 else ''} stopped with code {code}")
+        raise RuntimeError(f"{Path(argv[0]).name} {argv[1] if len(argv) > 1 else ''} stopped with code {code}" + (f" ({result})" if result else ""))
 
 
 # ------------------------------------------------------------------ recipe
@@ -592,7 +595,10 @@ def flag_steps(extra: list[str]) -> int | None:
 def run_step(st: dict, base: dict, videos: list[Path], dataset: Path, s: dict, q: dict, rep: Reporter):
     if st.get("for_each") == "video":
         for i, v in enumerate(videos):
-            skip = max(1, round(video_fps(v) / max(0.5, float(s["fps"]))))
+            # An ordinary film covers a narrow view, so neighbouring frames must overlap much more than a 360 camera's:
+            # at least 6 frames a second (a 53-frame extract at 3 fps registered only 40% of a greenhouse film).
+            want = float(s["fps"]) if is_360_video(v) else max(6.0, float(s["fps"]))
+            skip = max(1, round(video_fps(v) / max(0.5, want)))
             run(fill(st["argv"], {**base, "input": str(v), "stem": f"v{i + 1}", "skip": str(skip), "sync": is_360_video(v)}), rep)
     elif st.get("for_each") == "image_dir":
         for d in image_dirs(dataset / "images"):
