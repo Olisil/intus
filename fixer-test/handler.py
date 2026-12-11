@@ -178,4 +178,198 @@ def handler(event):
                       "seconds": round(time.time() - t0), "left_before_right_after": True}}
 
 
-runpod.serverless.start({"handler": handler})
+# ------------------------------------------------------------------ production mode: a job of the Intus API
+# input: {"job": "<id>", "api": "https://.../api/intus-worker", "views": 60, "offsetSteps": 2, "yaw": 12, "timestep": 250}
+# Claims the job, fetches base.tar (the first training's splat, its scene transform and the camera files), renders views
+# beside the walked path, cleans them with Fixer and saves extras.tar (pictures + poses) privately for the next training.
+WORKER = "runpod-fixer"
+
+
+class Api:
+    def __init__(self, base: str, job: str):
+        self.base, self.job = base.rstrip("/"), job
+        self.s = requests.Session()
+        self.s.headers["authorization"] = "Bearer " + os.environ["INTUS_WORKER_KEY"]
+
+    def call(self, method, op, **kw):
+        for attempt in range(5):
+            try:
+                r = self.s.request(method, f"{self.base}/{op}", timeout=kw.pop("timeout", 120), **kw)
+                if r.status_code >= 500:
+                    raise requests.HTTPError(f"{r.status_code} {r.text[:200]}")
+                return r
+            except (requests.ConnectionError, requests.Timeout, requests.HTTPError):
+                if attempt == 4:
+                    raise
+                time.sleep(3 * (attempt + 1))
+
+    def progress(self, frac: float, line: str = ""):
+        log(line) if line else None
+        try:
+            r = self.call("POST", "progress", json={"job": self.job, "worker": WORKER, "step": "fixer", "progress": frac, "log": line})
+            return bool(r.ok and r.json().get("cancel"))
+        except Exception:
+            return False
+
+
+def read_images_full(path: Path):
+    """images.bin -> [(name, camera_id, R_wc (3x3), center)] in the cameras' own frame."""
+    import struct
+    b = path.read_bytes()
+    n = struct.unpack_from("<Q", b, 0)[0]
+    off, out = 8, []
+    for _ in range(n):
+        _iid, qw, qx, qy, qz, tx, ty, tz, cid = struct.unpack_from("<i7di", b, off)
+        off += 64
+        end = b.index(b"\0", off)
+        name = b[off:end].decode()
+        off = end + 1
+        (npts,) = struct.unpack_from("<Q", b, off)
+        off += 8 + 24 * npts
+        q = np.array([qw, qx, qy, qz]); q /= np.linalg.norm(q)
+        w, x, y, z = q
+        R = np.array([[1 - 2*y*y - 2*z*z, 2*x*y - 2*w*z, 2*x*z + 2*w*y], [2*x*y + 2*w*z, 1 - 2*x*x - 2*z*z, 2*y*z - 2*w*x], [2*x*z - 2*w*y, 2*y*z + 2*w*x, 1 - 2*x*x - 2*y*y]])
+        out.append((name, cid, R.T, -R.T @ np.array([tx, ty, tz])))
+    return out
+
+
+def rotmat_to_qvec(R):
+    t = np.trace(R)
+    if t > 0:
+        s = math.sqrt(t + 1) * 2; q = [0.25 * s, (R[2, 1] - R[1, 2]) / s, (R[0, 2] - R[2, 0]) / s, (R[1, 0] - R[0, 1]) / s]
+    elif R[0, 0] > R[1, 1] and R[0, 0] > R[2, 2]:
+        s = math.sqrt(1 + R[0, 0] - R[1, 1] - R[2, 2]) * 2; q = [(R[2, 1] - R[1, 2]) / s, 0.25 * s, (R[0, 1] + R[1, 0]) / s, (R[0, 2] + R[2, 0]) / s]
+    elif R[1, 1] > R[2, 2]:
+        s = math.sqrt(1 + R[1, 1] - R[0, 0] - R[2, 2]) * 2; q = [(R[0, 2] - R[2, 0]) / s, (R[0, 1] + R[1, 0]) / s, 0.25 * s, (R[1, 2] + R[2, 1]) / s]
+    else:
+        s = math.sqrt(1 + R[2, 2] - R[0, 0] - R[1, 1]) * 2; q = [(R[1, 0] - R[0, 1]) / s, (R[0, 2] + R[2, 0]) / s, (R[1, 2] + R[2, 1]) / s, 0.25 * s]
+    q = np.array(q); return (q / np.linalg.norm(q)).tolist()
+
+
+def render_poses(ply: Path, poses: list, out: Path):
+    """poses: [(R_wc, center)] in the splat's training frame; pinhole 90 degrees, W x H."""
+    import torch
+    from gsplat import rasterization
+    d = load_ply(ply)
+    t = lambda a: torch.from_numpy(np.ascontiguousarray(a)).float().to("cuda")
+    means = t(np.stack([d["x"], d["y"], d["z"]], 1)); quats = t(np.stack([d["rot_0"], d["rot_1"], d["rot_2"], d["rot_3"]], 1))
+    scales = torch.exp(t(np.stack([d["scale_0"], d["scale_1"], d["scale_2"]], 1))); opac = torch.sigmoid(t(d["opacity"]))
+    dc = np.stack([d["f_dc_0"], d["f_dc_1"], d["f_dc_2"]], 1)[:, None, :]
+    rest_names = sorted((n for n in d.dtype.names if n.startswith("f_rest_")), key=lambda s: int(s.split("_")[-1]))
+    if rest_names:
+        rest = np.stack([d[n] for n in rest_names], 1); k = rest.shape[1] // 3
+        sh = np.concatenate([dc, rest.reshape(-1, 3, k).transpose(0, 2, 1)], 1)
+    else:
+        sh = dc
+    sh = t(sh); degree = int(round(math.sqrt(sh.shape[1]))) - 1
+    f = (W / 2) / math.tan(math.radians(90) / 2)
+    K = torch.tensor([[f, 0, W / 2], [0, f, H / 2], [0, 0, 1]], device="cuda").float()
+    out.mkdir(parents=True, exist_ok=True)
+    cover = []
+    for i, (Rwc, c) in enumerate(poses):
+        view = np.eye(4); view[:3, :3] = Rwc.T; view[:3, 3] = -Rwc.T @ c
+        with torch.no_grad():
+            rgb, alpha, _ = rasterization(means, quats, scales, opac, sh, t(view)[None], K[None], W, H, sh_degree=degree, packed=False)
+        Image.fromarray((rgb[0].clamp(0, 1).cpu().numpy() * 255).astype(np.uint8)).save(out / f"{i:04d}.png")
+        cover.append(float(alpha[0].mean()))
+    return cover, f
+
+
+def run_job(inp: dict):
+    t0 = time.time()
+    api = Api(inp["api"], inp["job"])
+    r = api.call("POST", "claim", json={"worker": WORKER, "versions": [], "job": inp["job"]})
+    if r.status_code == 204:
+        return {"error": "the job is not waiting"}
+    job = r.json()
+    try:
+        n, off_steps, yaw, timestep = int(inp.get("views", 60)), float(inp.get("offsetSteps", 2)), float(inp.get("yaw", 12)), int(inp.get("timestep", 250))
+        shutil.rmtree(WORK, ignore_errors=True); WORK.mkdir(parents=True)
+        api.progress(0.02, "Fixer: loading the model")
+        ensure_models()
+        api.progress(0.1, "Fixer: fetching the first training's splat")
+        tar = WORK / "base.tar"
+        with api.call("GET", f"dataset?job={inp['job']}&worker={WORKER}&name=base.tar", stream=True, timeout=600) as resp:
+            if resp.status_code != 200:
+                raise RuntimeError("no saved base.tar for this tour: process it from the video once with the Fixer-ready worker first")
+            with open(tar, "wb") as f:
+                for chunk in resp.iter_content(8 << 20):
+                    f.write(chunk)
+        base = WORK / "base"; base.mkdir()
+        subprocess.run(["tar", "-xf", str(tar), "-C", str(base)], check=True); tar.unlink()
+        tf = base / "scene_transform.json"
+        if tf.exists():
+            d = json.loads(tf.read_text())["train_from_world"]
+            sc, Rs, ts = float(d["scale"]), np.array(d["rotation"]["matrix_3x3"], float), np.array(d["translation"], float)
+        else:
+            sc, Rs, ts = 1.0, np.eye(3), np.zeros(3)
+        imgs = read_images_full(base / "sparse" / "images.bin")
+        imgs.sort(key=lambda x: x[0])
+        # the spacing of the walk: median step between neighbouring pictures of one camera
+        first = [i for i in imgs if i[0].split("/")[0] == imgs[0][0].split("/")[0]]
+        steps = [np.linalg.norm(first[k + 1][3] - first[k][3]) for k in range(len(first) - 1)]
+        step = float(np.median([x for x in steps if x > 0])) if steps else 0.3
+        offset = off_steps * step
+        idx = np.linspace(0, len(imgs) - 1, n).round().astype(int)
+        world, train = [], []
+        for k, i in enumerate(idx):
+            _, _, Rwc, c = imgs[i]
+            a = math.radians(yaw) * (1 if k % 2 == 0 else -1)
+            x, y, z = Rwc[:, 0], Rwc[:, 1], Rwc[:, 2]
+            z2 = math.cos(a) * z + math.sin(a) * x; x2 = math.cos(a) * x - math.sin(a) * z
+            c2 = c + offset * x * (1 if k % 2 == 0 else -1)
+            R2 = np.stack([x2, y, z2], 1)
+            world.append((R2, c2))
+            train.append((Rs @ R2, sc * (Rs @ c2) + ts))
+        api.progress(0.3, f"Fixer: rendering {n} views ({offset:.3g} to the side, {yaw:g} degrees turned; spacing of the walk {step:.3g})")
+        before = WORK / "before"
+        cover, f = render_poses(base / "splat.ply", train, before)
+        api.progress(0.5, f"Fixer: mean coverage {np.mean(cover):.2f}; cleaning the views")
+        after = WORK / "after"
+        subprocess.run([sys.executable, str(FIXER_SRC / "src" / "inference_pretrained_model.py"), "--model", str(MODELS / "pretrained" / "pretrained_fixer.pkl"),
+                        "--input", str(before), "--output", str(after), "--timestep", str(timestep)], check=True, cwd=str(FIXER_SRC),
+                       env={**os.environ, "PYTHONPATH": "/opt/Fixer/src"})
+        ex = WORK / "extras"; (ex / "images").mkdir(parents=True)
+        kept, pairs, diffs, entries = 0, [], [], []
+        for k, p in enumerate(sorted(before.glob("*.png"))):
+            if cover[k] < 0.6:                       # mostly empty: nothing for Fixer to repair, and no good picture to train on
+                continue
+            cand = [after / p.name] if (after / p.name).exists() else sorted(after.rglob(p.stem + "*"))
+            if not cand:
+                continue
+            b_im, a_im = Image.open(p).convert("RGB"), Image.open(cand[0]).convert("RGB").resize((W, H))
+            diffs.append(float(np.abs(np.asarray(b_im, float) - np.asarray(a_im, float)).mean()))
+            kept += 1
+            fn = f"{kept:04d}.jpg"
+            a_im.save(ex / "images" / fn, "JPEG", quality=95)
+            R2, c2 = world[k]
+            Rcw = R2.T
+            entries.append({"file": fn, "qvec": rotmat_to_qvec(Rcw), "tvec": (-Rcw @ c2).tolist()})
+            if len(pairs) < 8:
+                pair = Image.new("RGB", (W * 2 + 8, H), (255, 255, 255)); pair.paste(b_im, (0, 0)); pair.paste(a_im, (W + 8, 0)); pairs.append(pair.resize((W + 4, H // 2)))
+        if not entries:
+            raise RuntimeError("No usable views: the renders were mostly empty (check that the splat and cameras share a frame)")
+        (ex / "extras.json").write_text(json.dumps({"camera": {"w": W, "h": H, "f": f}, "images": entries}))
+        etar = WORK / "extras.tar"
+        subprocess.run(["tar", "-cf", str(etar), "-C", str(ex), "."], check=True)
+        api.progress(0.9, f"Fixer: saving {kept} views ({etar.stat().st_size / 1e6:.0f} MB); mean change {np.mean(diffs):.2f}/255")
+        with open(etar, "rb") as fh:
+            api.call("PUT", f"output?job={inp['job']}&worker={WORKER}&name=extras.tar&kind=dataset", data=fh, headers={"content-length": str(etar.stat().st_size)}, timeout=600).raise_for_status()
+        sheet = Image.new("RGB", (pairs[0].width, sum(p.height + 4 for p in pairs)), (255, 255, 255)); y = 0
+        for p in pairs:
+            sheet.paste(p, (0, y)); y += p.height + 4
+        buf = io.BytesIO(); sheet.save(buf, "JPEG", quality=80)
+        api.call("PUT", f"preview?job={inp['job']}&worker={WORKER}&step=fixer", data=buf.getvalue(), headers={"content-length": str(len(buf.getvalue()))}, timeout=120)
+        api.call("POST", "done", json={"job": inp["job"], "worker": WORKER, "ok": True, "result": {"views": kept, "coverage": round(float(np.mean(cover)), 3), "mean_change": round(float(np.mean(diffs)), 2), "seconds": round(time.time() - t0)}})
+        return {"ok": True, "views": kept}
+    except Exception as e:
+        log("FAILED", repr(e))
+        api.call("POST", "done", json={"job": inp["job"], "worker": WORKER, "ok": False, "error": f"Fixer: {e}"[:900]})
+        return {"error": str(e)}
+
+
+def entry(event):
+    return run_job(event["input"]) if event["input"].get("job") else handler(event)
+
+
+runpod.serverless.start({"handler": entry})
