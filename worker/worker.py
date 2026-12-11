@@ -342,12 +342,13 @@ def upload_output(job: dict, path: Path, rep: Reporter, kind: str = ""):
     api("POST", f"output-complete?kind={kind}" if kind else "output-complete", json={"job": job["id"], "worker": NAME, "name": name, "upload": up, "parts": parts}).raise_for_status()
 
 
-def save_dataset(job: dict, dataset: Path, rep: Reporter):
+def save_dataset(job: dict, dataset: Path, rep: Reporter, meta: dict | None = None):
     """Keeps what the Spirula steps before training made (pictures, masks, cameras, depth) in the private store, so
     that a later training (a newer Spirula, extra Fixer views) starts from here instead of from the video."""
     tar = dataset.parent / "dataset.tar"
     try:
         rep.log("Saving the dataset (pictures, cameras, depth) privately, for later re-runs")
+        (dataset / "viztus_meta.json").write_text(json.dumps(meta or {}))
         subprocess.run(["tar", "-cf", str(tar), "-C", str(dataset), "."], check=True)
         upload_output(job, tar, rep, kind="dataset")
         rep.log(f"  saved {tar.stat().st_size / 1e6:.0f} MB")
@@ -357,6 +358,51 @@ def save_dataset(job: dict, dataset: Path, rep: Reporter):
         rep.log(f"  could not save the dataset ({e}); continuing")
     finally:
         tar.unlink(missing_ok=True)
+
+
+def fetch_dataset(job: dict, dataset: Path, work: Path, rep: Reporter) -> dict:
+    """Brings back the dataset saved by an earlier processing of this tour (pictures, masks, cameras, depth) so only
+    the later steps run again. Resumable like an input download. Returns the small meta file saved with it."""
+    tar = work / "dataset.tar"
+    url = f"{API}/dataset?job={job['id']}&worker={NAME}"
+    rep.log("Fetching the saved dataset")
+    have = tar.stat().st_size if tar.exists() else 0
+    total = None
+    for attempt in range(8):
+        try:
+            headers = {"range": f"bytes={have}-"} if have else {}
+            with S.get(url, headers=headers, stream=True, timeout=120) as r:
+                if r.status_code == 404:
+                    raise RuntimeError("This tour has no saved dataset: process it from the video once first")
+                if r.status_code == 416:
+                    break
+                r.raise_for_status()
+                cr = r.headers.get("content-range", "")
+                total = int(cr.split("/")[-1]) if "/" in cr else int(r.headers.get("content-length", 0)) + have
+                with open(tar, "ab" if have else "wb") as out:
+                    for chunk in r.iter_content(8 * 1024 * 1024):
+                        out.write(chunk)
+                        have += len(chunk)
+                        rep.frac = 0.3 * have / max(1, total)
+                        rep.check()
+            if total is None or have >= total:
+                break
+        except (Cancelled, RuntimeError):
+            raise
+        except Exception as e:
+            rep.log(f"  download interrupted at {have / 1e6:.0f} MB ({e}); resuming")
+            time.sleep(5 * (attempt + 1))
+    else:
+        raise RuntimeError("Could not fetch the saved dataset")
+    shutil.rmtree(dataset, ignore_errors=True)
+    dataset.mkdir(parents=True)
+    subprocess.run(["tar", "-xf", str(tar), "-C", str(dataset)], check=True)
+    tar.unlink(missing_ok=True)
+    rep.log(f"  dataset back: {sum(1 for _ in (dataset / 'images').rglob('*') if _.is_file())} pictures")
+    try:
+        return json.loads((dataset / "viztus_meta.json").read_text())
+    except Exception:
+        return {}
 
 
 def ensure_vulkan(rep: Reporter):
@@ -463,7 +509,8 @@ def process(job: dict, rep: Reporter) -> dict:
     rep.set("frames")
     ensure_vulkan(rep)
     files = []
-    for f in job["inputs"]:
+    resume = bool(s.get("fromDataset"))
+    for f in ([] if resume else job["inputs"]):
         dest = inputs / f"{f['id']}-{re.sub(r'[^A-Za-z0-9._-]', '_', f['name'])}"
         rep.log(f"Downloading {f['name']} ({f['size'] / 1e9:.2f} GB)")
         download(job, f, dest, rep)
@@ -474,8 +521,11 @@ def process(job: dict, rep: Reporter) -> dict:
         return publish(job, rep, files, splats, original, work, site, t0)
     videos = [p for p in files if VIDEO.search(p.name)]
     photos = [p for p in files if PHOTO.search(p.name)]
-    if not videos and not photos:
+    if not videos and not photos and not resume:
         raise RuntimeError("No video or photos among the uploaded files")
+    meta: dict = {}
+    if resume:
+        meta = fetch_dataset(job, dataset, work, rep)
 
     base = {
         "spirula": SPIRULA, "models": MODELS, "dataset": str(dataset), "images": str(dataset / "images"), "masks": str(dataset / "masks"),
@@ -526,13 +576,20 @@ def process(job: dict, rep: Reporter) -> dict:
     base["hasVideo"] = bool(videos)
     base["has360"] = bool(video360)        # the lens-border mask (sam mask) only exists for 360 lenses
     perspective_only = bool(flat) and not video360 and not photos
+    if resume:
+        base["has360"] = bool(meta.get("has360"))
+        perspective_only = bool(meta.get("perspective_only"))
+    # what the saved dataset needs to be picked up again by a later training (see save_dataset)
+    base["datasetMeta"] = {"has360": base["has360"], "perspective_only": perspective_only, "spirula": job.get("version")}
     for st in recipe["steps"]:
+        if resume and st["step"] != "training":
+            continue
         base["videoRigs"] = video_rigs()
         when = st.get("when")
         if when and not base.get(when):
             continue
-        if st["step"] == "training" and s.get("saveDataset", True) and find_sparse(dataset):
-            save_dataset(job, dataset, rep)
+        if st["step"] == "training" and s.get("saveDataset", True) and not resume and find_sparse(dataset):
+            save_dataset(job, dataset, rep, base.get("datasetMeta"))
         rep.set(st["step"], 0.3 if st["step"] == "frames" else 0.0)
         began = time.time()
         watcher = TrainingPreviews(job, outputs, find_sparse(dataset), rep) if st["step"] == "training" else None
