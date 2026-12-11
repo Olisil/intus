@@ -692,28 +692,44 @@ def main():
     # ---- 4. floor under every path position (handles several storeys)
     quats = np.stack([data["rot_0"], data["rot_1"], data["rot_2"], data["rot_3"]], 1).astype(np.float64)
     scales_lin = np.exp(np.stack([data["scale_0"], data["scale_1"], data["scale_2"]], 1).astype(np.float64))
+    kscale = 1.0
+    if a.scale_to_eye:
+        # No motion sensor, so the model's units are arbitrary and the floor search (which looks 0.4-2.6 m below the camera)
+        # may look in the wrong place. Try the scene at several sizes; the one whose floor lies closest to eye height wins,
+        # then the scale is refined so the camera is exactly --eye-height above the floor.
+        best = None
+        for t in 2.0 ** np.arange(-4, 4.01, 0.5):
+            fd = floor_under_path(path_pts * t, xyz * t, opacity, scales_lin * t, quats, up, log=lambda *_: None)
+            if fd is None:
+                continue
+            err = abs(math.log(float(np.median(fd)) / a.eye_height))
+            if best is None or err < best[0]:
+                best = (err, t, fd)
+        if best is not None:
+            _, t, fd = best
+            kscale = t * a.eye_height / float(np.median(fd))
+            log(f"Scale         x{kscale:.3f} so the camera is {a.eye_height:g} m above the floor (no motion sensor to give the real scale)")
+        else:
+            log("Scale         no floor found at any size; the model is kept as it is and the camera is taken to be at eye height")
+        if kscale != 1.0:
+            for c in ("x", "y", "z"):
+                data[c] = (np.asarray(data[c], np.float64) * kscale).astype(data[c].dtype)
+            for c in ("scale_0", "scale_1", "scale_2"):
+                data[c] = (np.asarray(data[c], np.float64) + math.log(kscale)).astype(data[c].dtype)
+            scales_lin = scales_lin * kscale
+            xyz = xyz * kscale
+            size = size * kscale
+            path_pts = path_pts * kscale
+            to_train = lambda c, _t=to_train: kscale * _t(c)
     floor_d = floor_under_path(path_pts, xyz, opacity, scales_lin, quats, up, log=log)
+    if floor_d is None and a.scale_to_eye:
+        floor_d = np.full(len(path_pts), a.eye_height)   # last resort: the floor is one eye height below the camera
+        log("Floor         not found in the splat; assumed one eye height below the camera")
     if floor_d is None:
         sys.exit("No floor found below the camera path. Re-run with --up (try +z, -z, +y or -y).")
     cam_height = float(np.median(floor_d))
     feet_w = path_pts - floor_d[:, None] * up
     log(f"Camera height {cam_height:.2f} m above the floor (median; {floor_d.min():.2f}-{floor_d.max():.2f})")
-    if a.scale_to_eye and cam_height > 1e-6:
-        # No motion sensor, so the reconstruction's units are arbitrary. Take the camera to have been held at eye height.
-        kscale = a.eye_height / cam_height
-        log(f"Scale         x{kscale:.3f} so the camera is {a.eye_height:g} m above the floor (no motion sensor to give the real scale)")
-        for c in ("x", "y", "z"):
-            data[c] = (np.asarray(data[c], np.float64) * kscale).astype(data[c].dtype)
-        for c in ("scale_0", "scale_1", "scale_2"):
-            data[c] = (np.asarray(data[c], np.float64) + math.log(kscale)).astype(data[c].dtype)
-        scales_lin = scales_lin * kscale
-        xyz = xyz * kscale
-        size = size * kscale
-        path_pts = path_pts * kscale
-        floor_d = floor_d * kscale
-        feet_w = feet_w * kscale
-        cam_height = a.eye_height
-        to_train = lambda c, _t=to_train: kscale * _t(c)
     if not 0.9 < cam_height < 2.4:
         log("  ! unusual camera height - check the scale/up axis in the viewer (?edit)")
 
