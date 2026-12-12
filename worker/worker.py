@@ -967,6 +967,8 @@ def publish_options(s: dict) -> list:
             out.append(f"--camera-height={float(s['cameraHeight'])}")
     if s.get("makeSpots") is False:             # "Pick out 360 photos" unticked in Viztus Studio
         out.append("--spots=off")
+    if s.get("lod") is False:                   # "Streamed version (LOD)" unticked
+        out.append("--lod=0")
     return out
 
 
