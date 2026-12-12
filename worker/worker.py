@@ -411,10 +411,12 @@ def save_base(job: dict, splat: Path, sparse: Path, work: Path, rep: Reporter):
         upload_output(job, tar, rep, kind="dataset")
         rep.log(f"  saved the trained splat for the Fixer worker ({tar.stat().st_size / 1e6:.0f} MB)")
         tar.unlink(missing_ok=True)
+        return True
     except Cancelled:
         raise
     except Exception as e:
         rep.log(f"  could not save the splat for Fixer ({e}); continuing")
+        return False
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
@@ -799,7 +801,12 @@ def process(job: dict, rep: Reporter) -> dict:
         raise RuntimeError("No camera positions (sparse/0) in the dataset")
     send_preview(job, "training", lambda: previews.splat(splat, sparse, read_cams, pt.read_ply, pt.load_scene_transform), rep)
     if s.get("saveDataset", True) and not s.get("useFixer"):
-        save_base(job, splat, sparse, work, rep)
+        saved = save_base(job, splat, sparse, work, rep)
+        if s.get("chain") == "base":
+            if not saved:
+                raise RuntimeError("The first training could not be saved for the Fixer step")
+            rep.log("First training done and saved. The Fixer worker makes the extra views next; the tour is published after that.")
+            return {"chain": "base"}
     if s.get("useFixer"):
         drop_extras(dataset, work, rep)
     if perspective_only:
