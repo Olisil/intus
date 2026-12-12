@@ -254,6 +254,17 @@ function makeSpots(pc, app, tour, resolve, T, hooks) {
       else if (mode === 'in') { if (target) go(target); else leave(); }
     },
     leave,
+    goTo(s) { if (s && (mode === 'walk' || mode === 'in')) go(s); },
+    // the ring within r metres (on the floor plane) of a point, if there is one in plain sight on that storey
+    near(x, y, z, r) {
+      let best = null, bd = r;
+      for (const s of list) {
+        if (s.sight === false || Math.abs((s.floor ?? y) - y) > 1.0) continue;
+        const d = Math.hypot(s.pos[0] - x, s.pos[2] - z);
+        if (d < bd) { bd = d; best = s; }
+      }
+      return best;
+    },
     // once a frame: eye = where the walking camera is, returns where the camera should be instead (or null)
     frame(dt, c) {
       clock += dt;
@@ -301,7 +312,11 @@ function makeSpots(pc, app, tour, resolve, T, hooks) {
         if (see) {
           if (mode === 'walk' && d < nd) { nd = d; near = s; }
           const ry = (s.floor ?? floorY) + 0.03 - at.y, len = Math.hypot(d, ry) || 1;
-          const ang = Math.acos(Math.min(1, (dx * c.forward.x + ry * c.forward.y + dz * c.forward.z) / len));
+          let ang = Math.acos(Math.min(1, (dx * c.forward.x + ry * c.forward.y + dz * c.forward.z) / len));
+          if (c.aim) {   // pointing with a VR controller: the angle is taken from the hand, not the head
+            const ax = s.pos[0] - c.aim.o.x, ay = (s.floor ?? floorY) + 0.03 - c.aim.o.y, az = s.pos[2] - c.aim.o.z, al = Math.hypot(ax, ay, az) || 1;
+            ang = Math.acos(Math.min(1, (ax * c.aim.d.x + ay * c.aim.d.y + az * c.aim.d.z) / al));
+          }
           if (d > 0.5 && ang < na) { na = ang; aimed = s; }
         }
         s.see = see; s.d = d;
@@ -1087,18 +1102,108 @@ async function main() {
   };
 
   // ---- VR (WebXR): "Enter VR" shows when the headset can do it and the tour is streamed (the splat ceiling keeps it light)
-  const xrPad = { mx: 0, my: 0, tx: 0 };
+  const xrPad = { mx: 0, my: 0, tx: 0, ty: 0 };
   const readXrPad = () => {
-    let mx = 0, my = 0, tx = 0;
+    let mx = 0, my = 0, tx = 0, ty = 0;
     for (const src of app.xr.input.inputSources) {
       const a = src.gamepad?.axes;
       if (!a) continue;
       const x = a[2] ?? 0, y = a[3] ?? 0;
-      if (src.handedness === 'left') { mx = x; my = y; } else if (src.handedness === 'right') tx = x;
+      if (src.handedness === 'left') { mx = x; my = y; } else if (src.handedness === 'right') { tx = x; ty = y; }
     }
     const dz = (v) => (Math.abs(v) < 0.15 ? 0 : v);
-    xrPad.mx = dz(mx); xrPad.my = dz(my); xrPad.tx = tx;
+    xrPad.mx = dz(mx); xrPad.my = dz(my); xrPad.tx = tx; xrPad.ty = ty;
   };
+
+  // pointing: a thin beam from each hand; the trigger takes a 360 ring you point at; the right stick pushed
+  // forward shows an arc to the floor, and letting go moves you there (onto a ring: straight into its picture)
+  const beamMat = (r, g, b, a) => {
+    const m = new pc.StandardMaterial();
+    m.useLighting = false; m.useFog = false; m.useTonemap = false;
+    m.diffuse.set(0, 0, 0); m.emissive.set(r, g, b); m.opacity = a; m.blendType = pc.BLEND_NORMAL;
+    m.depthTest = false; m.depthWrite = false; m.cull = pc.CULLFACE_NONE; m.update();
+    return m;
+  };
+  const matLaser = beamMat(1, 1, 1, 0.5), matOk = beamMat(0.35, 1, 0.55, 0.9), matBad = beamMat(1, 0.35, 0.35, 0.8);
+  const mkShape = (type, mat) => {
+    const e = new pc.Entity();
+    e.addComponent('render', { type, material: mat, layers: [pc.LAYERID_UI], castShadows: false, receiveShadows: false });
+    e.enabled = false; app.root.addChild(e);
+    return e;
+  };
+  const lasers = { left: mkShape('box', matLaser), right: mkShape('box', matLaser) };
+  const arcSeg = Array.from({ length: 40 }, () => mkShape('box', matOk));
+  const landing = mkShape('cylinder', matOk);
+  const stretch = (e, a, b, w) => {   // a thin box from point a to point b
+    const len = a.distance(b);
+    e.setPosition((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2);
+    e.lookAt(b); e.setLocalScale(w, w, Math.max(0.001, len));
+  };
+  const hands = { left: null, right: null };
+  if (EDIT) window.__vr = { hands, tel: null };
+  const tel = { on: false, ok: false, p: new pc.Vec3(), spot: null };
+  const pA = new pc.Vec3(), pB = new pc.Vec3(), vv = new pc.Vec3();
+  if (EDIT) window.__vr.tel = tel;
+  const hideXrUi = () => { lasers.left.enabled = lasers.right.enabled = false; arcSeg.forEach((e) => { e.enabled = false; }); landing.enabled = false; tel.on = false; };
+  const readHands = () => {
+    hands.left = hands.right = null;
+    for (const src of app.xr.input.inputSources) {
+      if (src.targetRayMode !== 'tracked-pointer' || !(src.handedness in hands)) continue;
+      hands[src.handedness] = { o: src.getOrigin().clone(), d: src.getDirection().clone() };
+    }
+  };
+  const xrPointing = () => {
+    for (const side of ['left', 'right']) {
+      const h = hands[side], e = lasers[side];
+      if (!h || tel.on) { e.enabled = false; continue; }
+      const hit = castView([h.o.x, h.o.y, h.o.z], [h.d.x, h.d.y, h.d.z]);
+      const len = hit ? Math.min(6, Math.hypot(hit.p[0] - h.o.x, hit.p[1] - h.o.y, hit.p[2] - h.o.z)) : 3;
+      pA.copy(h.o); pB.copy(h.d).mulScalar(len).add(h.o);
+      stretch(e, pA, pB, 0.004); e.enabled = true;
+    }
+    // the teleport arc
+    const h = hands.right || hands.left;
+    if (!tel.on && xrPad.ty < -0.6 && h && !measure?.on) tel.on = true;
+    if (!tel.on) return;
+    if (xrPad.ty > -0.25 || !h) {   // let go: go there
+      if (tel.ok) {
+        if (tel.spot) spots.goTo(tel.spot);
+        else { if (spots?.holding || spots?.mode === 'in') spots.leave(); place(tel.p.x, tel.p.y, tel.p.z, yaw, pitch); }
+      }
+      hideXrUi();
+      return;
+    }
+    pA.copy(h.o); vv.copy(h.d).mulScalar(7);
+    let n = 0, ok = false; const dt = 0.04;
+    for (; n < arcSeg.length; n++) {
+      pB.set(pA.x + vv.x * dt, pA.y + vv.y * dt - 0.5 * 9.8 * dt * dt, pA.z + vv.z * dt);
+      vv.y -= 9.8 * dt;
+      const dx = pB.x - pA.x, dy = pB.y - pA.y, dz = pB.z - pA.z, len = Math.hypot(dx, dy, dz);
+      const hit = world.castRayAndGetNormal(new RAPIER.Ray({ x: pA.x, y: pA.y, z: pA.z }, { x: dx / len, y: dy / len, z: dz / len }), len, true, undefined, undefined, collider);
+      if (hit) {
+        const t = hit.timeOfImpact;
+        pB.set(pA.x + (dx / len) * t, pA.y + (dy / len) * t, pA.z + (dz / len) * t);
+        // a floor (not a wall or a ceiling) with room for a head above it
+        ok = hit.normal.y > 0.6 && !world.castRay(new RAPIER.Ray({ x: pB.x, y: pB.y + 0.1, z: pB.z }, { x: 0, y: 1, z: 0 }), 1.5, true, undefined, undefined, collider);
+        arcSeg[n].setPosition(0, 0, 0); stretch(arcSeg[n], pA, pB, 0.012); arcSeg[n].enabled = true; n++;
+        break;
+      }
+      stretch(arcSeg[n], pA, pB, 0.012); arcSeg[n].enabled = true;
+      pA.copy(pB);
+      if (pB.y < -50) break;
+    }
+    for (let k = n; k < arcSeg.length; k++) arcSeg[k].enabled = false;
+    tel.ok = ok; tel.spot = ok && spots ? spots.near(pB.x, pB.y, pB.z, 0.9) : null;
+    tel.p.copy(pB);
+    const mat = ok ? matOk : matBad;
+    arcSeg.forEach((e) => { if (e.enabled) e.render.material = mat; });
+    landing.render.material = mat;
+    if (tel.spot) landing.setPosition(tel.spot.pos[0], (tel.spot.floor ?? pB.y) + 0.03, tel.spot.pos[2]); else landing.setPosition(pB.x, pB.y + 0.02, pB.z);
+    landing.setLocalScale(tel.spot ? 0.55 : 0.4, 0.01, tel.spot ? 0.55 : 0.4);
+    landing.enabled = true;
+  };
+  const xrSelect = (src) => { if (active && !tel.on && !measure?.on) spots?.press(); };
+  app.xr?.input.on('add', (src) => src.on('selectstart', () => xrSelect(src)));
   const vrBtn = document.createElement('button');
   vrBtn.textContent = T.enterVR;
   vrBtn.style.cssText = 'position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:40;display:none;padding:12px 22px;border-radius:999px;'
@@ -1121,7 +1226,7 @@ async function main() {
     if (!entered) start(); else active = true;
   });
   app.xr?.on('end', () => {
-    inXr = false;
+    inXr = false; hideXrUi();
     rig.setPosition(0, 0, 0); rig.setEulerAngles(0, 0, 0);
     app.scene.gsplat.splatBudget = lodBudget();
     vrAvailable();
@@ -1184,11 +1289,12 @@ async function main() {
     smoothEye = smoothEye === null || fly ? eyeY : pc.math.lerp(smoothEye, eyeY, 1 - Math.exp(-dt * 14));
     if (inXr) {
       // VR: the headset sets the camera's own pose; the rig stands where the walker is and turns with the right stick
-      readXrPad();
+      readXrPad(); readHands();
       if (Math.abs(xrPad.tx) > 0.7 && !snapLatch) { yaw -= Math.sign(xrPad.tx) * 30; snapLatch = true; }
       else if (Math.abs(xrPad.tx) < 0.3) snapLatch = false;
       rig.setPosition(drawFeet.x, drawFeet.y, drawFeet.z);
       rig.setEulerAngles(0, yaw, 0);
+      xrPointing();
       const hf = camera.forward;
       if (Math.hypot(hf.x, hf.z) > 0.2) xrHeading = Math.atan2(-hf.x, -hf.z);
     } else {
@@ -1201,7 +1307,8 @@ async function main() {
     }
     if (spots) {
       const moving = active && !measure?.on && (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].some((k) => keys.has(k)) || Math.hypot(stick.x, stick.y) > 0.35);
-      const hold = spots.frame(dt, { eye: camera.getPosition(), feetY: drawFeet.y, forward: camera.forward, room: currentRoom, moving, active: active && !measure?.on });
+      const aimH = inXr ? (hands.right || hands.left) : null;
+      const hold = spots.frame(dt, { eye: camera.getPosition(), feetY: drawFeet.y, forward: camera.forward, room: currentRoom, moving: moving || (inXr && Math.hypot(xrPad.mx, xrPad.my) > 0.35), active: active && !measure?.on, aim: aimH });
       if (hold && !inXr) camera.setPosition(hold);
     }
     showDirections();
