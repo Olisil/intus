@@ -554,10 +554,49 @@ def gpu_attempts(gpu: str, backend: str):
     return out + [cpu]
 
 
+
+# --------------------------------------------------------------------- streamed LOD
+def build_lod(src, lod_dir, work, run_gpu, dec, n_src, levels=7, extent=8.0):
+    """lod_dir/lod-meta.json (+ chunk folders): `src` (a PLY in the tour's frame) as the finest level, then halves of it.
+    run_gpu(args, desc) runs a splat-transform step; dec is the thinning flag (-d or --decimate-adaptive)."""
+    counts, files, prev = [n_src], [src], src
+    for k in range(1, levels):
+        if counts[-1] * 0.5 < 15_000:
+            break
+        thin = Path(work) / f"lod{k}.ply"
+        run_gpu([prev, dec, "50%", thin], f"LOD level {k}")
+        files.append(thin); counts.append(counts[-1] // 2); prev = thin
+    log(f"Streamed version ({len(files)} levels: {', '.join(f'{c:,}' for c in counts)} splats)")
+    lod_dir = Path(lod_dir)
+    lod_dir.mkdir(parents=True, exist_ok=True)
+    args = []
+    for k, f in enumerate(files):
+        args += [f, "-l", k]
+    args += ["--lod-chunk-extent", f"{extent:g}", "--lod-chunk-count", "128", lod_dir / "lod-meta.json"]
+    run_gpu(args, "streamed LOD")
+    size = sum(f.stat().st_size for f in lod_dir.rglob("*") if f.is_file())
+    n_files = sum(1 for f in lod_dir.rglob("*") if f.is_file())
+    log(f"  lod/ is {size / 1e6:.1f} MB in {n_files} files")
+    return {"levels": len(files), "splats": counts, "mb": round(size / 1e6, 1)}
+
+
+def make_run_gpu(gpu="auto", backend="auto"):
+    """A run_gpu(args, desc) for build_lod: the first graphics card that works, then the CPU."""
+    attempts = gpu_attempts(gpu, backend)
+
+    def run_gpu(args, desc):
+        while attempts:
+            label, extra = attempts[0]
+            if run_st(extra + [str(x) for x in args], f"{desc} on {label}"):
+                return
+            attempts.pop(0)
+        raise RuntimeError(f"{desc} failed")
+    return run_gpu
+
 # --------------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    listing = "--list-gpus" in sys.argv
+    listing = "--list-gpus" in sys.argv or "--lod-only" in sys.argv
     ap.add_argument("--splat", required=not listing, type=Path, help="trained splat .ply")
     ap.add_argument("--name", required=not listing, help="tour id, used in the URL (?t=<name>)")
     ap.add_argument("--title", help="tour title shown to visitors")
@@ -587,6 +626,14 @@ def main():
     ap.add_argument("--lite-max", type=int, default=LITE_MAX, help="splats in the light version at most")
     ap.add_argument("--thin", choices=["uniform", "adaptive"], default="uniform",
                     help="how splats are thinned to fit the size limit: at the same rate everywhere, or more where it shows less")
+    ap.add_argument("--lod", type=int, default=7, metavar="LEVELS",
+                    help="also write lod/ (a streamed tour: up to this many detail levels, each about half the splats of the one "
+                         "before, cut into chunks the viewer loads and thins out by distance; 0 = off)")
+    ap.add_argument("--lod-chunk-extent", type=float, default=8, help="size of an LOD chunk in metres")
+    ap.add_argument("--lod-only", type=Path, metavar="TOUR.SOG",
+                    help="only build the streamed version from an already published tour.sog (no training, no other file is made); "
+                         "writes <--lod-out>/lod/")
+    ap.add_argument("--lod-out", type=Path, help="folder for --lod-only")
     ap.add_argument("--no-sog", action="store_true", help="skip SOG compression (write a PLY instead, for testing)")
     ap.add_argument("--frames", type=Path, help="the dataset's images folder (lens folders inside): 360 spots are made from it")
     ap.add_argument("--masks", type=Path, help="the dataset's masks folder: the person holding the camera is cut out of the 360 photos")
@@ -609,6 +656,27 @@ def main():
             log(f"[{i}] {n}")
         if not gpus:
             log("No graphics card usable for WebGPU found - compression will run on the CPU.")
+        return
+
+    if a.lod_only:
+        out = a.lod_out.resolve()
+        work = out / "_work"
+        work.mkdir(parents=True, exist_ok=True)
+        ply = work / "published.ply"
+        log("Reading the published tour.sog")
+        if not run_st([a.lod_only, "-g", "cpu", ply], "tour.sog to PLY"):
+            sys.exit(1)
+        with open(ply, "rb") as fh:
+            head = fh.read(2000).decode("latin-1")
+        n = int(re.search(r"element vertex (\d+)", head).group(1))
+        log(f"  {n:,} splats")
+        if n < 40_000:
+            sys.exit("Too few splats for a streamed version.")
+        if (out / "lod").exists():
+            shutil.rmtree(out / "lod")
+        info = build_lod(ply, out / "lod", work, make_run_gpu(a.gpu, a.gpu_backend), DEC, n, a.lod or 7, a.lod_chunk_extent)
+        (out / "lod-info.json").write_text(json.dumps(info))
+        shutil.rmtree(work, ignore_errors=True)
         return
 
     t0 = time.time()
@@ -852,6 +920,16 @@ def main():
             files["splatLite"] = lite.name
         elif lite.exists():
             lite.unlink()
+        # ---- streamed LOD version: the whole trained splat as the finest level, then halves of it. The viewer loads
+        # chunks near the visitor fine and far ones coarse (and none that are out of sight), so a big home can be
+        # trained with many more splats than a phone could draw at once.
+        lod = out / "lod"
+        if lod.exists():
+            shutil.rmtree(lod)
+        if a.lod and a.lod > 1 and n_all >= 40_000:
+            info = build_lod(aligned, lod, work, run_gpu, DEC, n_all, a.lod, a.lod_chunk_extent)
+            files["splatLod"] = "lod/lod-meta.json"
+            files["lod"] = info
         files["splat"] = "tour.sog"
     k2 = keep  # same splats as the tour, in tour space
     sc = scales_lin[k2]
@@ -928,6 +1006,7 @@ def main():
         "eyebrow": a.eyebrow, "subtitle": a.subtitle, "lang": a.lang,
         "splat": files["splat"], "collision": files["collision"],
         **({"splatLite": files["splatLite"]} if files.get("splatLite") else {}),
+        **({"splatLod": files["splatLod"], "lod": files["lod"]} if files.get("splatLod") else {}),
         **({"map": plan} if plan else {}),
         "spawn": {"position": [0, 0, 0], "yaw": 0},
         "eyeHeight": a.eye_height,

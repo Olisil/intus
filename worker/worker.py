@@ -321,9 +321,10 @@ def download(job: dict, f: dict, dest: Path, rep: Reporter):
     raise RuntimeError(f"Could not download {f['name']}")
 
 
-def upload_output(job: dict, path: Path, rep: Reporter, kind: str = ""):
-    """kind="dataset" keeps the file privately (the saved dataset); otherwise it is a published tour file."""
-    name, size = path.name, path.stat().st_size
+def upload_output(job: dict, path: Path, rep: Reporter, kind: str = "", name: str = ""):
+    """kind="dataset" keeps the file privately (the saved dataset); otherwise it is a published tour file
+    (name may hold folders, such as lod/0_0/means_l.webp)."""
+    name, size = name or path.name, path.stat().st_size
     q = f"job={job['id']}&worker={NAME}&name={name}" + (f"&kind={kind}" if kind else "")
     if size <= SINGLE_MAX:
         with open(path, "rb") as fh:
@@ -661,6 +662,54 @@ class TrainingPreviews:
                 send_preview(self.job, "training", lambda: previews.splat(newest, self.sparse, read_cams, pt.read_ply, pt.load_scene_transform), self.rep)
 
 
+def lod_only(job: dict, rep: Reporter, work: Path) -> dict:
+    """Builds the streamed (LOD) version of a tour that is already published, from its tour.sog: no training, and
+    nothing else about the tour changes (its rooms, start points and 360 photos stay as they are)."""
+    s = job["settings"]
+    base = str(s.get("lodBase") or "")
+    if not re.fullmatch(r"https://[A-Za-z0-9.-]+/[A-Za-z0-9._/-]*", base):
+        raise RuntimeError("This job does not say where the published tour is")
+    base = base.rstrip("/") + "/"
+    out = work / "lodout"
+    out.mkdir(parents=True, exist_ok=True)
+    rep.set("tour")
+    ensure_vulkan(rep)
+    src = work / "published.sog"
+    rep.log(f"Downloading the published tour.sog")
+    for attempt in range(5):
+        try:
+            with requests.get(base + "tour.sog", stream=True, timeout=120) as r:
+                r.raise_for_status()
+                with open(src, "wb") as fh:
+                    for chunk in r.iter_content(8 << 20):
+                        fh.write(chunk)
+            break
+        except requests.RequestException as e:
+            if attempt == 4:
+                raise
+            rep.log(f"  retrying: {e}")
+            time.sleep(5 * (attempt + 1))
+    rep.log(f"  {src.stat().st_size / 1e6:.1f} MB")
+    r = api("GET", f"existing?job={job['id']}&worker={NAME}")
+    if r.status_code != 200:
+        raise RuntimeError("The tour has no tour.json to add the streamed version to")
+    tj = json.loads(r.content)
+    run([sys.executable, "-u", str(TOOLS / "publish_tour.py"), "--lod-only", str(src), "--lod-out", str(out)], rep)
+    rep.check()
+    info = json.loads((out / "lod-info.json").read_text())
+    tj["splatLod"] = "lod/lod-meta.json"
+    tj["lod"] = info
+    (out / "tour.json").write_text(json.dumps(tj, indent=2, ensure_ascii=False), encoding="utf-8")
+    rep.set("upload")
+    rel = lambda p: p.relative_to(out).as_posix()
+    names = sorted((p for p in (out / "lod").rglob("*") if p.is_file()), key=rel) + [out / "tour.json"]
+    rep.log(f"Uploading {len(names) - 1} streamed files and tour.json")
+    for i, p in enumerate(names):
+        upload_output(job, p, rep, name=rel(p))
+        rep.frac = (i + 1) / len(names)
+    return {"files": [rel(p) for p in names], "lodOnly": True, "lod": info, "worker": NAME, "version": job["version"]}
+
+
 def process(job: dict, rep: Reporter) -> dict:
     s, tour, q = job["settings"], job["tour"], job["quality"]
     recipe_path = HERE / "recipes" / f"{job['version']}.json"
@@ -672,6 +721,8 @@ def process(job: dict, rep: Reporter) -> dict:
     for d in (inputs, dataset / "images", outputs, site):
         d.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
+    if s.get("lodOnly"):
+        return lod_only(job, rep, work)
 
     # 1. the uploaded files
     rep.set("frames")
@@ -939,13 +990,16 @@ def build_and_upload(job: dict, rep: Reporter, splat: Path, sparse: Path, site: 
 
     # 4. publish: tour.json last, so the tour only changes once its files are in place
     rep.set("upload")
-    names = sorted((p for p in tour_dir.iterdir() if p.is_file()), key=lambda p: (p.name == "tour.json", p.name))
+    rel = lambda p: p.relative_to(tour_dir).as_posix()
+    names = sorted((p for p in [*tour_dir.iterdir(), *(tour_dir / "lod").rglob("*")] if p.is_file()), key=lambda p: (rel(p) == "tour.json", rel(p)))
+    lod_n = sum(1 for p in names if rel(p).startswith("lod/"))
     for i, p in enumerate(names):
-        rep.log(f"Uploading {p.name} ({p.stat().st_size / 1e6:.1f} MB)")
-        upload_output(job, p, rep)
+        if not rel(p).startswith("lod/") or rel(p).endswith("lod-meta.json"):
+            rep.log(f"Uploading {rel(p)} ({p.stat().st_size / 1e6:.1f} MB)" + (f" and {lod_n - 1} chunk files" if rel(p).endswith("lod-meta.json") else ""))
+        upload_output(job, p, rep, name=rel(p))
         rep.frac = (i + 1) / len(names)
-    return {"files": [p.name for p in names], "splat_mb": round(splat.stat().st_size / 1e6, 1), "minutes": round((time.time() - t0) / 60, 1),
-            "sizes": {p.name: p.stat().st_size for p in names}, "worker": NAME, "version": job["version"]}
+    return {"files": [rel(p) for p in names], "splat_mb": round(splat.stat().st_size / 1e6, 1), "minutes": round((time.time() - t0) / 60, 1),
+            "sizes": {rel(p): p.stat().st_size for p in names if not rel(p).startswith("lod/")}, "worker": NAME, "version": job["version"]}
 
 
 def run_job(job_id: str | None = None) -> str:

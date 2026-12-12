@@ -330,7 +330,7 @@ function makeSpots(pc, app, tour, resolve, T, hooks) {
 
 const DEFAULTS = {
   title: 'Walkthrough', eyebrow: '', subtitle: '', lang: null,
-  splat: 'tour.sog', splatLite: null, collision: 'collision.glb',
+  splat: 'tour.sog', splatLite: null, splatLod: null, collision: 'collision.glb',
   spawn: { position: [0, 0, 0], yaw: 0 },
   eyeHeight: 1.6, walkSpeed: 1.4, runSpeed: 2.8,
   fov: 75, background: '#0d0d0e',
@@ -365,7 +365,7 @@ function weakDevice() {
 }
 const qualitySetting = () => qs.get('q') || store.get('quality') || 'auto';
 const chooseQuality = (tour) => {
-  if (!tour.splatLite) return 'high';
+  if (!tour.splatLite && !tour.splatLod) return 'high';
   const s = qualitySetting();
   if (s === 'high' || s === 'light') return s;
   return weakDevice() ? 'light' : 'high';
@@ -523,7 +523,7 @@ async function main() {
   const STATS_URL = document.querySelector('meta[name="intus-stats"]')?.content || '';
   const recorder = statsEnabled(STATS_URL) && tourId && /^[a-z0-9][a-z0-9-]{0,59}$/.test(tourId)
     ? new VisitRecorder({ url: STATS_URL, tour: tourId, device: touch ? 'touch' : 'desktop', lang: document.documentElement.lang }) : null;
-  if (tour.splatLite) {
+  if (tour.splatLite || tour.splatLod) {
     $('quality').classList.remove('hidden');
     $('qualityLabel').textContent = T.quality;
     const seg = $('qualitySeg');
@@ -552,7 +552,10 @@ async function main() {
   };
   $('progress').classList.add('indeterminate');
   const splatFile = () => (quality === 'light' && tour.splatLite ? tour.splatLite : tour.splat);
-  const splatData = download(resolve(splatFile()), showProgress);
+  // A streamed tour (lod/lod-meta.json, made by publish_tour.py) is loaded by the engine itself, in chunks, finer
+  // near the visitor and coarser far away (?lod=off uses the single tour.sog instead).
+  const useLod = !!tour.splatLod && qs.get('lod') !== 'off';
+  const splatData = useLod ? null : download(resolve(splatFile()), showProgress);
   const collisionData = tour.collision
     ? fetch(resolve(tour.collision)).then((r) => (r.ok ? r.arrayBuffer() : null)).catch(() => null)
     : Promise.resolve(null);
@@ -644,13 +647,41 @@ async function main() {
     } else walls = null;
   } catch (e) { console.warn('Sight model failed to load:', e); walls = null; sight = null; }
 
-  let splatAsset = await loadSplat(await splatData, splatFile());
+  // How many splats may be drawn at once, and how fast detail falls off with distance (a visit can override
+  // them with ?budget=1500000&lodBase=5&lodMul=1.6, for trying a tour out).
+  const lodBudget = () => Math.round(Number(qs.get('budget')) || (quality === 'light' ? (touch ? 450_000 : 800_000) : (touch ? 1_200_000 : 3_000_000)));
+  const lodBase = Number(qs.get('lodBase')) || 5, lodMul = Number(qs.get('lodMul')) || 1.5;
+  let splatAsset;
+  if (useLod) {
+    splatAsset = new pc.Asset('tour-lod', 'gsplat', { url: resolve(tour.splatLod), filename: 'lod-meta.json' });
+    await new Promise((ok, fail) => {
+      splatAsset.ready(ok);
+      splatAsset.on('error', (e) => fail(new Error(`splat: ${e}`)));
+      app.assets.add(splatAsset);
+      app.assets.load(splatAsset);
+    });
+  } else splatAsset = await loadSplat(await splatData, splatFile());
   const splat = new pc.Entity('splat');
-  splat.addComponent('gsplat', { asset: splatAsset });
+  splat.addComponent('gsplat', useLod ? { asset: splatAsset, lodBaseDistance: lodBase, lodMultiplier: lodMul } : { asset: splatAsset });
   splat.setEulerAngles(0, 0, 180);   // PLY/SOG data -> engine space (PlayCanvas convention)
   app.root.addChild(splat);
+  if (useLod) {
+    const g = app.scene.gsplat;
+    g.splatBudgetMode = 'limit';      // distance decides the detail; the budget is a ceiling, not a target
+    g.splatBudget = lodBudget();
+    g.lodBehindPenalty = 3;           // what is behind the visitor is drawn coarse (and not at all when out of view)
+    // let the first chunks arrive before the visitor can step in (a few seconds at most)
+    const t0 = performance.now();
+    while (performance.now() - t0 < 12000 && !((app.stats.frame.gsplats || 0) > 20000)) await new Promise((r) => setTimeout(r, 100));
+  }
 
   switchQuality = async (want) => {
+    if (useLod) {   // same tour, a different ceiling: nothing to download
+      quality = want;
+      app.scene.gsplat.splatBudget = lodBudget();
+      renderScale = Math.min(1, want === 'light' ? Math.max(renderScale, 0.85) : renderScale); applyScale();
+      return;
+    }
     const prev = quality;
     quality = want;
     $('qualitySeg').classList.add('busy');
@@ -1129,7 +1160,7 @@ async function main() {
     if (EDIT) {
       $('dev').textContent =
         `pos  ${feet.x.toFixed(2)} ${feet.y.toFixed(2)} ${feet.z.toFixed(2)}\nyaw  ${yaw.toFixed(0)}°   ${fly ? 'FLY' : 'walk'}\n` +
-        `room ${currentRoom || '-'}   ${quality}  scale ${renderScale.toFixed(2)}  ${(1 / ema).toFixed(0)} fps\n` +
+        `room ${currentRoom || '-'}   ${quality}  scale ${renderScale.toFixed(2)}  ${(1 / ema).toFixed(0)} fps  ${((app.stats.frame.gsplats || 0) / 1e6).toFixed(2)}M splats${useLod ? ' (streamed)' : ''}\n` +
         `F fly · G collision · P copy spawn`;
     }
     void tmp;
