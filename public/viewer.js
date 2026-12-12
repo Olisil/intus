@@ -31,7 +31,7 @@ const store = {
 // ---------------------------------------------------------------- strings
 const STRINGS = {
   en: {
-    loading: 'Loading', enter: 'Step inside', resume: 'Continue', tapEnter: 'Tap to step inside',
+    loading: 'Loading', enter: 'Step inside', resume: 'Continue', tapEnter: 'Tap to step inside', enterVR: 'Enter VR',
     move: 'Move', look: 'Look around', run: 'Walk faster', reset: 'Back to start', exit: 'Pause', map: 'Map',
     drag: 'Drag', stick: 'Joystick', hint: 'WASD to walk · mouse to look · M to measure · Esc to pause',
     hintTouch: 'Joystick to walk · drag to look', mouse: 'Mouse',
@@ -52,7 +52,7 @@ const STRINGS = {
     measureTipTouch: 'Tap two points.', measureFirst: 'Click the first point', measureFirstTouch: 'Tap the first point',
   },
   sv: {
-    loading: 'Laddar', enter: 'Kliv in', resume: 'Fortsätt', tapEnter: 'Tryck för att kliva in',
+    loading: 'Laddar', enter: 'Kliv in', resume: 'Fortsätt', tapEnter: 'Tryck för att kliva in', enterVR: 'Gå in i VR',
     move: 'Gå', look: 'Se dig omkring', run: 'Gå snabbare', reset: 'Till början', exit: 'Paus', map: 'Karta',
     drag: 'Dra', stick: 'Styrspak', hint: 'WASD för att gå · musen för att titta · M för att mäta · Esc för paus',
     hintTouch: 'Styrspak för att gå · dra för att titta', mouse: 'Mus',
@@ -610,7 +610,10 @@ async function main() {
     clearColor: new pc.Color().fromString(tour.background),
     fov: tour.fov, nearClip: 0.05, farClip: 500,
   });
-  app.root.addChild(camera);
+  // the camera sits on a rig: in VR the headset moves the camera and the rig is where the walker stands
+  const rig = new pc.Entity('rig');
+  app.root.addChild(rig);
+  rig.addChild(camera);
 
   const loadSplat = async (buf, file) => {
     // the PLY reader streams a Response, the SOG reader takes the bytes
@@ -795,6 +798,7 @@ async function main() {
   const keys = new Set();
   const stick = { x: 0, y: 0 };
   let active = false;
+  let inXr = false, xrHeading = 0, snapLatch = false;
   let measure = null;
   addEventListener('keydown', (e) => {
     if (!active) return;
@@ -1082,6 +1086,48 @@ async function main() {
     $('keypad').classList.toggle('active', st !== '0000');
   };
 
+  // ---- VR (WebXR): "Enter VR" shows when the headset can do it and the tour is streamed (the splat ceiling keeps it light)
+  const xrPad = { mx: 0, my: 0, tx: 0 };
+  const readXrPad = () => {
+    let mx = 0, my = 0, tx = 0;
+    for (const src of app.xr.input.inputSources) {
+      const a = src.gamepad?.axes;
+      if (!a) continue;
+      const x = a[2] ?? 0, y = a[3] ?? 0;
+      if (src.handedness === 'left') { mx = x; my = y; } else if (src.handedness === 'right') tx = x;
+    }
+    const dz = (v) => (Math.abs(v) < 0.15 ? 0 : v);
+    xrPad.mx = dz(mx); xrPad.my = dz(my); xrPad.tx = tx;
+  };
+  const vrBtn = document.createElement('button');
+  vrBtn.textContent = T.enterVR;
+  vrBtn.style.cssText = 'position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:40;display:none;padding:12px 22px;border-radius:999px;'
+    + 'border:1px solid rgba(255,255,255,.4);background:rgba(18,18,20,.88);color:#fff;font:600 15px Inter,system-ui,sans-serif;cursor:pointer';
+  document.body.appendChild(vrBtn);
+  const vrAvailable = () => { if (useLod && app.xr?.isAvailable(pc.XRTYPE_VR)) vrBtn.style.display = 'block'; };
+  app.xr?.on(`available:${pc.XRTYPE_VR}`, vrAvailable);
+  vrAvailable();
+  vrBtn.addEventListener('click', () => {
+    if (!app.xr?.isAvailable(pc.XRTYPE_VR)) return;
+    app.xr.start(camera.camera, pc.XRTYPE_VR, pc.XRSPACE_LOCALFLOOR, {
+      framebufferScaleFactor: Number(qs.get('vrscale')) || 0.8,
+      callback: (err) => { if (err) console.warn('VR did not start:', err); },
+    });
+  });
+  app.xr?.on('start', () => {
+    inXr = true;
+    app.scene.gsplat.splatBudget = Math.round(Number(qs.get('vrbudget')) || 350_000);
+    vrBtn.style.display = 'none';
+    if (!entered) start(); else active = true;
+  });
+  app.xr?.on('end', () => {
+    inXr = false;
+    rig.setPosition(0, 0, 0); rig.setEulerAngles(0, 0, 0);
+    app.scene.gsplat.splatBudget = lodBudget();
+    vrAvailable();
+    pause();
+  });
+
   app.on('update', (dt) => {
     dt = Math.min(dt, 0.1);
     app.updateCanvasSize();   // cheap when nothing changed; catches late size changes after turning the device
@@ -1096,7 +1142,7 @@ async function main() {
     while (acc >= STEP) {
       acc -= STEP;
       prevFeet.copy(feet);
-      const yr = (yaw * Math.PI) / 180;
+      const yr = inXr ? xrHeading : (yaw * Math.PI) / 180;
       forward.set(-Math.sin(yr), 0, -Math.cos(yr));
       right.set(Math.cos(yr), 0, -Math.sin(yr));
       let f = 0, s = 0, u = 0;
@@ -1108,6 +1154,7 @@ async function main() {
         if (keys.has('KeyE') || keys.has('Space')) u += 1;
         if (keys.has('KeyQ') || keys.has('KeyC')) u -= 1;
         f -= stick.y; s += stick.x;
+        if (inXr) { f -= xrPad.my; s += xrPad.mx; }
       }
       const run = keys.has('ShiftLeft') || keys.has('ShiftRight');
       const speed = (run ? tour.runSpeed : tour.walkSpeed) * (fly ? 1.5 : 1);
@@ -1135,16 +1182,27 @@ async function main() {
     drawFeet.lerp(prevFeet, feet, acc / STEP);
     const eyeY = drawFeet.y + tour.eyeHeight;
     smoothEye = smoothEye === null || fly ? eyeY : pc.math.lerp(smoothEye, eyeY, 1 - Math.exp(-dt * 14));
+    if (inXr) {
+      // VR: the headset sets the camera's own pose; the rig stands where the walker is and turns with the right stick
+      readXrPad();
+      if (Math.abs(xrPad.tx) > 0.7 && !snapLatch) { yaw -= Math.sign(xrPad.tx) * 30; snapLatch = true; }
+      else if (Math.abs(xrPad.tx) < 0.3) snapLatch = false;
+      rig.setPosition(drawFeet.x, drawFeet.y, drawFeet.z);
+      rig.setEulerAngles(0, yaw, 0);
+      const hf = camera.forward;
+      if (Math.hypot(hf.x, hf.z) > 0.2) xrHeading = Math.atan2(-hf.x, -hf.z);
+    } else {
     camera.setPosition(drawFeet.x, smoothEye, drawFeet.z);
     const gq = gyro.frame(dt);
     if (gq) {
       camera.setRotation(new pc.Quat(gq[0], gq[1], gq[2], gq[3]));
       ({ yaw, pitch } = yawPitchOf(gq));
     } else camera.setEulerAngles(pitch, yaw, 0);
+    }
     if (spots) {
       const moving = active && !measure?.on && (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].some((k) => keys.has(k)) || Math.hypot(stick.x, stick.y) > 0.35);
       const hold = spots.frame(dt, { eye: camera.getPosition(), feetY: drawFeet.y, forward: camera.forward, room: currentRoom, moving, active: active && !measure?.on });
-      if (hold) camera.setPosition(hold);
+      if (hold && !inXr) camera.setPosition(hold);
     }
     showDirections();
     measure?.frame();
