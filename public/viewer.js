@@ -31,7 +31,7 @@ const store = {
 // ---------------------------------------------------------------- strings
 const STRINGS = {
   en: {
-    loading: 'Loading', enter: 'Step inside', resume: 'Continue', tapEnter: 'Tap to step inside', enterVR: 'Enter VR',
+    loading: 'Loading', enter: 'Step inside', resume: 'Continue', tapEnter: 'Tap to step inside', enterVR: 'Enter VR', vrMenu: 'VR settings (Y / B)', vrBudget: 'Splat budget', vrScale: 'Resolution (next time you enter VR)', vrBase: 'Full detail up to', vrMul: 'Detail falloff', vrBehind: 'Behind you, coarser', vrReset: 'Reset', vrClose: 'Close',
     move: 'Move', look: 'Look around', run: 'Walk faster', reset: 'Back to start', exit: 'Pause', map: 'Map',
     drag: 'Drag', stick: 'Joystick', hint: 'WASD to walk · mouse to look · M to measure · Esc to pause',
     hintTouch: 'Joystick to walk · drag to look', mouse: 'Mouse',
@@ -52,7 +52,7 @@ const STRINGS = {
     measureTipTouch: 'Tap two points.', measureFirst: 'Click the first point', measureFirstTouch: 'Tap the first point',
   },
   sv: {
-    loading: 'Laddar', enter: 'Kliv in', resume: 'Fortsätt', tapEnter: 'Tryck för att kliva in', enterVR: 'Gå in i VR',
+    loading: 'Laddar', enter: 'Kliv in', resume: 'Fortsätt', tapEnter: 'Tryck för att kliva in', enterVR: 'Gå in i VR', vrMenu: 'VR-inställningar (Y / B)', vrBudget: 'Splat-budget', vrScale: 'Upplösning (nästa VR-start)', vrBase: 'Full detalj upp till', vrMul: 'Detaljavtagande', vrBehind: 'Bakom dig, grövre', vrReset: 'Återställ', vrClose: 'Stäng',
     move: 'Gå', look: 'Se dig omkring', run: 'Gå snabbare', reset: 'Till början', exit: 'Paus', map: 'Karta',
     drag: 'Dra', stick: 'Styrspak', hint: 'WASD för att gå · musen för att titta · M för att mäta · Esc för paus',
     hintTouch: 'Styrspak för att gå · dra för att titta', mouse: 'Mus',
@@ -1163,7 +1163,7 @@ async function main() {
     }
     // the teleport arc
     const h = hands.right || hands.left;
-    if (!tel.on && xrPad.ty < -0.6 && h && !measure?.on) tel.on = true;
+    if (!tel.on && xrPad.ty < -0.6 && h && !measure?.on && !menuOpen) tel.on = true;
     if (!tel.on) return;
     if (xrPad.ty > -0.25 || !h) {   // let go: go there
       if (tel.ok) {
@@ -1202,7 +1202,139 @@ async function main() {
     landing.setLocalScale(tel.spot ? 0.55 : 0.4, 0.01, tel.spot ? 0.55 : 0.4);
     landing.enabled = true;
   };
-  const xrSelect = (src) => { if (active && !tel.on && !measure?.on) spots?.press(); };
+  // ---- settings menu inside VR (button Y / B on either controller): try values without typing ----
+  const VRKEY = 'viztus.vr';
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(VRKEY) || '{}') || {}; } catch { saved = {}; }
+  const qn = (k) => Number(qs.get(k)) || 0;
+  const cfg = {
+    budget: qn('vrbudget') || saved.budget || 350_000,
+    scale: qn('vrscale') || saved.scale || 0.8,
+    base: qn('lodBase') || saved.base || lodBase,
+    mul: qn('lodMul') || saved.mul || lodMul,
+    behind: saved.behind || 3,
+  };
+  const DEF = { budget: 350_000, scale: 0.8, base: lodBase, mul: lodMul, behind: 3 };
+  const OPTS = {
+    budget: [100_000, 150_000, 250_000, 350_000, 500_000, 750_000, 1_000_000, 1_500_000],
+    scale: [0.5, 0.6, 0.7, 0.8, 0.9, 1.0],
+    base: [2, 3, 4, 5, 7, 10],
+    mul: [1.2, 1.5, 2, 2.5, 3],
+    behind: [1, 2, 3, 5],
+  };
+  const ROWS = [
+    ['budget', T.vrBudget || 'Splat budget', (v) => (v >= 1e6 ? (v / 1e6).toFixed(1) + ' M' : Math.round(v / 1000) + ' k'), true],
+    ['scale', T.vrScale || 'Resolution (next time)', (v) => Math.round(v * 100) + ' %', false],
+    ['base', T.vrBase || 'Detail distance', (v) => v + ' m', true],
+    ['mul', T.vrMul || 'Detail falloff', (v) => '× ' + v, true],
+    ['behind', T.vrBehind || 'Behind you coarser', (v) => '× ' + v, true],
+  ];
+  const applyVr = () => {
+    if (!inXr) return;
+    const g = app.scene.gsplat;
+    g.splatBudget = Math.round(cfg.budget);
+    g.lodBehindPenalty = cfg.behind;
+    if (splat.gsplat) { splat.gsplat.lodBaseDistance = cfg.base; splat.gsplat.lodMultiplier = cfg.mul; }
+  };
+  const saveVr = () => { try { localStorage.setItem(VRKEY, JSON.stringify(cfg)); } catch { /* private mode */ } };
+  const stepOpt = (key, dir) => {
+    const o = OPTS[key]; let i = 0, best = 1e18;
+    o.forEach((v, k) => { const d = Math.abs(v - cfg[key]); if (d < best) { best = d; i = k; } });
+    cfg[key] = o[Math.max(0, Math.min(o.length - 1, i + dir))];
+    applyVr(); saveVr();
+  };
+  const MW = 720, MH = 800, MSX = 0.9, MSY = MSX * MH / MW;
+  const mCanvas = document.createElement('canvas'); mCanvas.width = MW; mCanvas.height = MH;
+  const mctx = mCanvas.getContext('2d');
+  const mTex = new pc.Texture(app.graphicsDevice, { width: MW, height: MH, format: pc.PIXELFORMAT_RGBA8, mipmaps: false });
+  mTex.setSource(mCanvas);
+  const mMat = new pc.StandardMaterial();
+  mMat.useLighting = false; mMat.useFog = false; mMat.useTonemap = false;
+  mMat.diffuse.set(0, 0, 0); mMat.emissiveMap = mTex; mMat.emissive.set(1, 1, 1);
+  mMat.opacity = 0.96; mMat.blendType = pc.BLEND_NORMAL; mMat.cull = pc.CULLFACE_NONE; mMat.depthTest = false; mMat.depthWrite = false; mMat.update();
+  const menu = new pc.Entity('vrmenu');
+  const mPlane = new pc.Entity('vrmenu-plane');
+  mPlane.addComponent('render', { type: 'plane', material: mMat, layers: [pc.LAYERID_UI], castShadows: false, receiveShadows: false });
+  mPlane.setLocalEulerAngles(90, 0, 0); mPlane.setLocalScale(MSX, 1, MSY);
+  menu.addChild(mPlane); menu.enabled = false; app.root.addChild(menu);
+  let menuOpen = false, mHits = [], mHover = null, mDirty = true, mFps = 60, mLast = 0, mPrev = false;
+  const roundRect = (x, y, w, h, r) => { mctx.beginPath(); mctx.roundRect ? mctx.roundRect(x, y, w, h, r) : mctx.rect(x, y, w, h); };
+  const drawMenu = () => {
+    const c = mctx; mHits = [];
+    c.clearRect(0, 0, MW, MH);
+    c.fillStyle = 'rgba(16,17,20,0.94)'; roundRect(0, 0, MW, MH, 36); c.fill();
+    c.strokeStyle = 'rgba(255,255,255,0.25)'; c.lineWidth = 3; roundRect(2, 2, MW - 4, MH - 4, 34); c.stroke();
+    c.fillStyle = '#fff'; c.font = '600 40px Inter,system-ui,sans-serif'; c.textBaseline = 'middle';
+    c.fillText(T.vrMenu || 'VR settings', 36, 54);
+    c.font = '500 28px Inter,system-ui,sans-serif'; c.fillStyle = '#9fe0b0';
+    const n = app.stats.frame.gsplats || 0;
+    c.fillText(`${Math.round(mFps)} fps · ${(n / 1e6).toFixed(2)} M splats`, 36, 108);
+    const btn = (x, y, w, h, label, fn, hot) => {
+      const id = mHits.length; mHits.push({ x, y, w, h, fn });
+      c.fillStyle = mHover === id ? '#4d7dff' : (hot ? '#2c3a66' : '#2a2c33');
+      roundRect(x, y, w, h, 18); c.fill();
+      c.fillStyle = '#fff'; c.font = '600 40px Inter,system-ui,sans-serif'; c.textAlign = 'center';
+      c.fillText(label, x + w / 2, y + h / 2 + 2); c.textAlign = 'left';
+    };
+    ROWS.forEach(([key, label, fmt, live], i) => {
+      const y = 150 + i * 108;
+      c.fillStyle = '#c9ccd4'; c.font = '500 26px Inter,system-ui,sans-serif'; c.fillText(label, 36, y + 14);
+      c.fillStyle = '#fff'; c.font = '600 42px Inter,system-ui,sans-serif'; c.fillText(fmt(cfg[key]), 36, y + 58);
+      btn(470, y, 100, 90, '−', () => stepOpt(key, -1));
+      btn(584, y, 100, 90, '+', () => stepOpt(key, 1));
+    });
+    btn(36, 700, 300, 76, T.vrReset || 'Reset', () => { Object.assign(cfg, DEF); applyVr(); saveVr(); });
+    btn(384, 700, 300, 76, T.vrClose || 'Close', () => setMenu(false), true);
+    mTex.setSource(mCanvas); mDirty = false;
+  };
+  const setMenu = (on) => {
+    menuOpen = on; menu.enabled = on;
+    if (!on) { mHover = null; return; }
+    const cp = camera.getPosition(), f = camera.forward;
+    const hx = f.x, hz = f.z, hl = Math.hypot(hx, hz) || 1;
+    const px = cp.x + (hx / hl) * 1.1, py = cp.y - 0.05, pz = cp.z + (hz / hl) * 1.1;
+    menu.setPosition(px, py, pz);
+    menu.lookAt(px + (px - cp.x), py, pz + (pz - cp.z));   // its back to the visitor: the plane's front (+Z) faces them
+    mDirty = true;
+  };
+  const mInv = new pc.Mat4(), mO = new pc.Vec3(), mD = new pc.Vec3();
+  // which button the ray of a hand points at (null if none); also the point on the panel
+  const menuHit = (h) => {
+    if (!h) return null;
+    mInv.copy(menu.getWorldTransform()).invert();
+    mInv.transformPoint(h.o, mO); mInv.transformVector(h.d, mD);
+    if (Math.abs(mD.z) < 1e-4) return null;
+    const t = -mO.z / mD.z; if (t < 0) return null;
+    const x = mO.x + mD.x * t, y = mO.y + mD.y * t;
+    const u = (x / MSX + 0.5) * MW, v = (0.5 - y / MSY) * MH;
+    if (u < 0 || v < 0 || u > MW || v > MH) return null;
+    const i = mHits.findIndex((b) => u >= b.x && u <= b.x + b.w && v >= b.y && v <= b.y + b.h);
+    return { i, u, v, t };
+  };
+  const menuFrame = (dt) => {
+    // open / close with Y or B on either controller
+    let pressed = false;
+    for (const src of app.xr.input.inputSources) if (src.gamepad?.buttons?.[5]?.pressed) pressed = true;
+    if (pressed && !mPrev) setMenu(!menuOpen);
+    mPrev = pressed;
+    mFps = mFps * 0.95 + (1 / Math.max(dt, 1e-3)) * 0.05;
+    if (!menuOpen) return;
+    let hov = null;
+    for (const side of ['right', 'left']) { const r = menuHit(hands[side]); if (r && r.i >= 0) { hov = r.i; break; } }
+    if (hov !== mHover) { mHover = hov; mDirty = true; }
+    const now = performance.now();
+    if (mDirty || now - mLast > 400) { mLast = now; drawMenu(); }
+  };
+  const menuClick = (src) => {
+    const r = menuHit(hands[src.handedness]);
+    if (r && r.i >= 0) { mHits[r.i].fn(); mDirty = true; }
+  };
+  if (EDIT) window.__vr = Object.assign(window.__vr || {}, { cfg, menu: () => ({ open: menuOpen, hits: mHits, hover: mHover }), setMenu, drawMenu, png: () => mCanvas.toDataURL(),
+    btnWorld: (i) => { const b = mHits[i]; const v = new pc.Vec3(((b.x + b.w / 2) / MW - 0.5) * MSX, (0.5 - (b.y + b.h / 2) / MH) * MSY, 0); return menu.getWorldTransform().transformPoint(v, new pc.Vec3()); } });
+  const xrSelect = (src) => {
+    if (menuOpen) { menuClick(src); return; }
+    if (active && !tel.on && !measure?.on) spots?.press();
+  };
   app.xr?.input.on('add', (src) => src.on('selectstart', () => xrSelect(src)));
   const vrBtn = document.createElement('button');
   vrBtn.textContent = T.enterVR;
@@ -1215,20 +1347,22 @@ async function main() {
   vrBtn.addEventListener('click', () => {
     if (!app.xr?.isAvailable(pc.XRTYPE_VR)) return;
     app.xr.start(camera.camera, pc.XRTYPE_VR, pc.XRSPACE_LOCALFLOOR, {
-      framebufferScaleFactor: Number(qs.get('vrscale')) || 0.8,
+      framebufferScaleFactor: cfg.scale,
       callback: (err) => { if (err) console.warn('VR did not start:', err); },
     });
   });
   app.xr?.on('start', () => {
     inXr = true;
-    app.scene.gsplat.splatBudget = Math.round(Number(qs.get('vrbudget')) || 350_000);
+    applyVr();
     vrBtn.style.display = 'none';
     if (!entered) start(); else active = true;
   });
   app.xr?.on('end', () => {
     inXr = false; hideXrUi();
     rig.setPosition(0, 0, 0); rig.setEulerAngles(0, 0, 0);
-    app.scene.gsplat.splatBudget = lodBudget();
+    app.scene.gsplat.splatBudget = lodBudget(); app.scene.gsplat.lodBehindPenalty = 3;
+    if (splat.gsplat) { splat.gsplat.lodBaseDistance = lodBase; splat.gsplat.lodMultiplier = lodMul; }
+    setMenu(false);
     vrAvailable();
     pause();
   });
@@ -1294,7 +1428,7 @@ async function main() {
       else if (Math.abs(xrPad.tx) < 0.3) snapLatch = false;
       rig.setPosition(drawFeet.x, drawFeet.y, drawFeet.z);
       rig.setEulerAngles(0, yaw, 0);
-      xrPointing();
+      xrPointing(); menuFrame(dt);
       const hf = camera.forward;
       if (Math.hypot(hf.x, hf.z) > 0.2) xrHeading = Math.atan2(-hf.x, -hf.z);
     } else {
