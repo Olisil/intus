@@ -461,10 +461,28 @@ def apply_extras(job: dict, dataset: Path, work: Path, rep: Reporter) -> int:
     for k, im in enumerate(info["images"]):
         shutil.copy2(ex / "images" / im["file"], out_dir / im["file"])
         add += struct.pack("<i4d3di", iid_max + 1 + k, *im["qvec"], *im["tvec"], new_cid) + f"fixer/{im['file']}".encode() + b"\0" + struct.pack("<Q", 0)
+    # the pictures are only for the training: the tour is built from the real cameras (see drop_extras)
+    stash = work / "sparse_orig"
+    shutil.rmtree(stash, ignore_errors=True)
+    stash.mkdir(parents=True)
+    shutil.copy2(sp / "cameras.bin", stash / "cameras.bin")
+    shutil.copy2(sp / "images.bin", stash / "images.bin")
     (sp / "cameras.bin").write_bytes(cams)
     (sp / "images.bin").write_bytes(struct.pack("<Q", nimg + len(info["images"])) + imgs[8:] + add)
     rep.log(f"  added {len(info['images'])} Fixer views as camera {new_cid} (pinhole {c['w']}x{c['h']})")
     return len(info["images"])
+
+
+def drop_extras(dataset: Path, work: Path, rep: Reporter):
+    """After the training: the real camera files back and the Fixer pictures away, so the walk path, the start
+    direction, the floor and the collision are worked out from the real cameras only."""
+    stash = work / "sparse_orig"
+    sp = find_sparse(dataset)
+    if sp and stash.exists():
+        for f in ("cameras.bin", "images.bin"):
+            shutil.copy2(stash / f, sp / f)
+        rep.log("  the tour is built from the real cameras only (the Fixer views were for the training)")
+    shutil.rmtree(dataset / "images" / "fixer", ignore_errors=True)
 
 
 def fetch_dataset(job: dict, dataset: Path, work: Path, rep: Reporter) -> dict:
@@ -782,6 +800,8 @@ def process(job: dict, rep: Reporter) -> dict:
     send_preview(job, "training", lambda: previews.splat(splat, sparse, read_cams, pt.read_ply, pt.load_scene_transform), rep)
     if s.get("saveDataset", True) and not s.get("useFixer"):
         save_base(job, splat, sparse, work, rep)
+    if s.get("useFixer"):
+        drop_extras(dataset, work, rep)
     if perspective_only:
         # no 360 spots from an ordinary film: a spot is a panorama, and a perspective film has none to give
         job["settings"]["makeSpots"] = False
