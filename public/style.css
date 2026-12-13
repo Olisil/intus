@@ -28,6 +28,11 @@ h1 { margin: 0; font-family: Inter, system-ui, -apple-system, Segoe UI, sans-ser
   background: var(--accent); color: #141414; font: 500 15px/1 Inter, sans-serif; cursor: pointer; transition: opacity .2s, transform .2s; }
 .enter:disabled { background: transparent; color: var(--muted); border-color: var(--line); cursor: default; }
 .enter:not(:disabled):hover { transform: translateY(-1px); }
+.enter-row { display: flex; gap: 10px; margin-top: 24px; }
+.enter-row .enter { margin-top: 0; width: auto; flex: 1 1 0; }
+.enter-row.two .vr { flex: 1.35 1 0; }
+.enter.sec:not(:disabled) { background: transparent; color: var(--ink); border-color: var(--line); }
+.enter.sec:not(:disabled):hover { background: rgba(246,246,246,.08); }
 
 .keys { display: grid; grid-template-columns: auto 1fr; gap: 8px 14px; margin-top: 22px; font-size: 13px; color: var(--muted); align-items: center; }
 .keys kbd { font: 500 11px/1 Inter, sans-serif; color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 5px 7px; margin-right: 3px; display: inline-block; min-width: 22px; text-align: center; }

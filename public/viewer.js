@@ -31,7 +31,7 @@ const store = {
 // ---------------------------------------------------------------- strings
 const STRINGS = {
   en: {
-    loading: 'Loading', enter: 'Step inside', resume: 'Continue', tapEnter: 'Tap to step inside', enterVR: 'Enter VR', vrMenu: 'VR settings (Y / B)', vrBudget: 'Splat budget', vrScale: 'Resolution (next time you enter VR)', vrBase: 'Full detail up to', vrMul: 'Detail falloff', vrBehind: 'Behind you, coarser', vrReset: 'Reset', vrClose: 'Close',
+    loading: 'Loading', enter: 'Step inside', resume: 'Continue', tapEnter: 'Tap to step inside', enterVR: 'Enter VR', vrMenu: 'VR settings', vrBudget: 'Splat budget', vrScale: 'Resolution (next time you enter VR)', vrBase: 'Full detail up to', vrMul: 'Detail falloff', vrBehind: 'Behind you, coarser', vrReset: 'Reset', vrClose: 'Close', hTitle: 'Controls', hLeft: 'Left stick', hLeftT: 'walk', hRight: 'Right stick, sideways', hRightT: 'turn', hTele: 'Right stick, forward', hTeleT: 'teleport (let go to go)', hTrig: 'Trigger', hTrigT: 'choose a 360 ring', hMenu: 'Y or B', hMenuT: 'settings and pause', hHold: 'Hold X or A', hHoldT: 'pause and leave VR', hOk: 'Got it', hHelp: 'Controls', vrTitle: 'Settings', vrPause: 'Pause',
     move: 'Move', look: 'Look around', run: 'Walk faster', reset: 'Back to start', exit: 'Pause', map: 'Map',
     drag: 'Drag', stick: 'Joystick', hint: 'WASD to walk · mouse to look · M to measure · Esc to pause',
     hintTouch: 'Joystick to walk · drag to look', mouse: 'Mouse',
@@ -52,7 +52,7 @@ const STRINGS = {
     measureTipTouch: 'Tap two points.', measureFirst: 'Click the first point', measureFirstTouch: 'Tap the first point',
   },
   sv: {
-    loading: 'Laddar', enter: 'Kliv in', resume: 'Fortsätt', tapEnter: 'Tryck för att kliva in', enterVR: 'Gå in i VR', vrMenu: 'VR-inställningar (Y / B)', vrBudget: 'Splat-budget', vrScale: 'Upplösning (nästa VR-start)', vrBase: 'Full detalj upp till', vrMul: 'Detaljavtagande', vrBehind: 'Bakom dig, grövre', vrReset: 'Återställ', vrClose: 'Stäng',
+    loading: 'Laddar', enter: 'Kliv in', resume: 'Fortsätt', tapEnter: 'Tryck för att kliva in', enterVR: 'Gå in i VR', vrMenu: 'VR-inställningar', vrBudget: 'Splat-budget', vrScale: 'Upplösning (nästa VR-start)', vrBase: 'Full detalj upp till', vrMul: 'Detaljavtagande', vrBehind: 'Bakom dig, grövre', vrReset: 'Återställ', vrClose: 'Stäng', hTitle: 'Kontroller', hLeft: 'Vänster spak', hLeftT: 'gå', hRight: 'Höger spak i sidled', hRightT: 'snurra', hTele: 'Höger spak framåt', hTeleT: 'teleportera (släpp för att gå)', hTrig: 'Trigger', hTrigT: 'välj 360-ring', hMenu: 'Y eller B', hMenuT: 'inställningar och paus', hHold: 'Håll X eller A', hHoldT: 'pausa och lämna VR', hOk: 'Uppfattat', hHelp: 'Kontroller', vrTitle: 'Inställningar', vrPause: 'Pausa',
     move: 'Gå', look: 'Se dig omkring', run: 'Gå snabbare', reset: 'Till början', exit: 'Paus', map: 'Karta',
     drag: 'Dra', stick: 'Styrspak', hint: 'WASD för att gå · musen för att titta · M för att mäta · Esc för paus',
     hintTouch: 'Styrspak för att gå · dra för att titta', mouse: 'Mus',
@@ -1243,52 +1243,81 @@ async function main() {
     cfg[key] = o[Math.max(0, Math.min(o.length - 1, i + dir))];
     applyVr(); saveVr();
   };
-  const MW = 720, MH = 800, MSX = 0.9, MSY = MSX * MH / MW;
+  const MW = 960, MH = 1060, MSX = 0.9, MSY = MSX * MH / MW;
   const mCanvas = document.createElement('canvas'); mCanvas.width = MW; mCanvas.height = MH;
   const mctx = mCanvas.getContext('2d');
-  const mTex = new pc.Texture(app.graphicsDevice, { width: MW, height: MH, format: pc.PIXELFORMAT_RGBA8, mipmaps: false });
+  const mTex = new pc.Texture(app.graphicsDevice, { width: MW, height: MH, format: pc.PIXELFORMAT_RGBA8, mipmaps: false, minFilter: pc.FILTER_LINEAR, magFilter: pc.FILTER_LINEAR });
   mTex.setSource(mCanvas);
   const mMat = new pc.StandardMaterial();
   mMat.useLighting = false; mMat.useFog = false; mMat.useTonemap = false;
   mMat.diffuse.set(0, 0, 0); mMat.emissiveMap = mTex; mMat.emissive.set(1, 1, 1);
-  mMat.opacity = 0.96; mMat.blendType = pc.BLEND_NORMAL; mMat.cull = pc.CULLFACE_NONE; mMat.depthTest = false; mMat.depthWrite = false; mMat.update();
+  mMat.opacityMap = mTex; mMat.opacityMapChannel = 'a'; mMat.opacity = 1; mMat.blendType = pc.BLEND_NORMAL; mMat.cull = pc.CULLFACE_NONE; mMat.depthTest = false; mMat.depthWrite = false; mMat.update();
   const menu = new pc.Entity('vrmenu');
   const mPlane = new pc.Entity('vrmenu-plane');
   mPlane.addComponent('render', { type: 'plane', material: mMat, layers: [pc.LAYERID_UI], castShadows: false, receiveShadows: false });
   mPlane.setLocalEulerAngles(90, 0, 0); mPlane.setLocalScale(MSX, 1, MSY);
   menu.addChild(mPlane); menu.enabled = false; app.root.addChild(menu);
-  let menuOpen = false, mHits = [], mHover = null, mDirty = true, mFps = 60, mLast = 0, mPrev = false;
-  const roundRect = (x, y, w, h, r) => { mctx.beginPath(); mctx.roundRect ? mctx.roundRect(x, y, w, h, r) : mctx.rect(x, y, w, h); };
+  let menuOpen = false, mMode = 'menu', mHits = [], mHover = null, mDirty = true, mFps = 60, mLast = 0, mPrev = false, mHelpUntil = 0, aHold = 0;
+  const roundRect = (x, y, w, h, r) => { mctx.beginPath(); if (mctx.roundRect) mctx.roundRect(x, y, w, h, r); else mctx.rect(x, y, w, h); };
+  const FONT = 'Inter,system-ui,-apple-system,Segoe UI,sans-serif';
+  const HELP = [
+    [T.hLeft || 'Left stick', T.hLeftT || 'walk'],
+    [T.hRight || 'Right stick, sideways', T.hRightT || 'turn'],
+    [T.hTele || 'Right stick, forward', T.hTeleT || 'teleport (let go to go)'],
+    [T.hTrig || 'Trigger', T.hTrigT || 'choose a 360 ring'],
+    [T.hMenu || 'Y or B', T.hMenuT || 'settings and pause'],
+    [T.hHold || 'Hold X or A', T.hHoldT || 'pause and leave VR'],
+  ];
   const drawMenu = () => {
     const c = mctx; mHits = [];
     c.clearRect(0, 0, MW, MH);
-    c.fillStyle = 'rgba(16,17,20,0.94)'; roundRect(0, 0, MW, MH, 36); c.fill();
-    c.strokeStyle = 'rgba(255,255,255,0.25)'; c.lineWidth = 3; roundRect(2, 2, MW - 4, MH - 4, 34); c.stroke();
-    c.fillStyle = '#fff'; c.font = '600 40px Inter,system-ui,sans-serif'; c.textBaseline = 'middle';
-    c.fillText(T.vrMenu || 'VR settings', 36, 54);
-    c.font = '500 28px Inter,system-ui,sans-serif'; c.fillStyle = '#9fe0b0';
-    const n = app.stats.frame.gsplats || 0;
-    c.fillText(`${Math.round(mFps)} fps · ${(n / 1e6).toFixed(2)} M splats`, 36, 108);
-    const btn = (x, y, w, h, label, fn, hot) => {
+    // frosted-glass card like the start screen: translucent, hairline border, rounded corners
+    const g = c.createLinearGradient(0, 0, 0, MH);
+    g.addColorStop(0, 'rgba(26,26,30,0.74)'); g.addColorStop(1, 'rgba(14,14,16,0.82)');
+    c.fillStyle = g; roundRect(0, 0, MW, MH, 56); c.fill();
+    c.strokeStyle = 'rgba(246,246,246,0.18)'; c.lineWidth = 3; roundRect(1.5, 1.5, MW - 3, MH - 3, 55); c.stroke();
+    c.textBaseline = 'middle'; c.textAlign = 'left';
+    const pill = (x, y, w, h, label, fn, kind) => {
       const id = mHits.length; mHits.push({ x, y, w, h, fn });
-      c.fillStyle = mHover === id ? '#4d7dff' : (hot ? '#2c3a66' : '#2a2c33');
-      roundRect(x, y, w, h, 18); c.fill();
-      c.fillStyle = '#fff'; c.font = '600 40px Inter,system-ui,sans-serif'; c.textAlign = 'center';
+      const hov = mHover === id;
+      if (kind === 'primary') { c.fillStyle = hov ? '#ffffff' : 'rgba(246,246,246,0.92)'; roundRect(x, y, w, h, h / 2); c.fill(); c.fillStyle = '#141414'; }
+      else { c.fillStyle = hov ? 'rgba(246,246,246,0.22)' : 'rgba(246,246,246,0.08)'; roundRect(x, y, w, h, h / 2); c.fill(); c.strokeStyle = hov ? 'rgba(246,246,246,0.7)' : 'rgba(246,246,246,0.22)'; c.lineWidth = 2; roundRect(x, y, w, h, h / 2); c.stroke(); c.fillStyle = '#f6f6f6'; }
+      c.font = `500 ${kind === 'step' ? 52 : 34}px ${FONT}`; c.textAlign = 'center';
       c.fillText(label, x + w / 2, y + h / 2 + 2); c.textAlign = 'left';
     };
-    ROWS.forEach(([key, label, fmt, live], i) => {
-      const y = 150 + i * 108;
-      c.fillStyle = '#c9ccd4'; c.font = '500 26px Inter,system-ui,sans-serif'; c.fillText(label, 36, y + 14);
-      c.fillStyle = '#fff'; c.font = '600 42px Inter,system-ui,sans-serif'; c.fillText(fmt(cfg[key]), 36, y + 58);
-      btn(470, y, 100, 90, '−', () => stepOpt(key, -1));
-      btn(584, y, 100, 90, '+', () => stepOpt(key, 1));
-    });
-    btn(36, 700, 300, 76, T.vrReset || 'Reset', () => { Object.assign(cfg, DEF); applyVr(); saveVr(); });
-    btn(384, 700, 300, 76, T.vrClose || 'Close', () => setMenu(false), true);
+    const eyebrow = (t) => { c.fillStyle = 'rgba(246,246,246,0.55)'; c.font = `500 24px ${FONT}`; c.letterSpacing = '5px'; c.fillText(t.toUpperCase(), 64, 82); c.letterSpacing = '0px'; };
+    if (mMode === 'help') {
+      eyebrow('Viztus VR');
+      c.fillStyle = '#f6f6f6'; c.font = `500 60px ${FONT}`; c.fillText(T.hTitle || 'Controls', 64, 150);
+      HELP.forEach(([k, v], i) => {
+        const y = 250 + i * 116;
+        c.fillStyle = 'rgba(246,246,246,0.08)'; roundRect(64, y - 38, MW - 128, 92, 30); c.fill();
+        c.fillStyle = '#f6f6f6'; c.font = `500 34px ${FONT}`; c.fillText(k, 96, y + 8);
+        c.fillStyle = 'rgba(246,246,246,0.62)'; c.font = `400 31px ${FONT}`; c.textAlign = 'right'; c.fillText(v, MW - 96, y + 8); c.textAlign = 'left';
+      });
+      pill(64, 940, MW - 128, 90, T.hOk || 'Got it', () => setMenu(false), 'primary');
+    } else {
+      eyebrow(T.vrMenu || 'VR settings');
+      const n = app.stats.frame.gsplats || 0;
+      c.fillStyle = '#f6f6f6'; c.font = `500 60px ${FONT}`; c.fillText(T.vrTitle || 'Settings', 64, 150);
+      c.fillStyle = 'rgba(246,246,246,0.62)'; c.font = `400 28px ${FONT}`; c.textAlign = 'right';
+      c.fillText(`${Math.round(mFps)} fps · ${(n / 1e6).toFixed(2)} M splats`, MW - 64, 150); c.textAlign = 'left';
+      ROWS.forEach(([key, label, fmt], i) => {
+        const y = 215 + i * 118;
+        c.fillStyle = 'rgba(246,246,246,0.62)'; c.font = `400 28px ${FONT}`; c.fillText(label, 64, y + 20);
+        c.fillStyle = '#f6f6f6'; c.font = `500 46px ${FONT}`; c.fillText(fmt(cfg[key]), 64, y + 70);
+        pill(MW - 64 - 230, y, 100, 100, '−', () => stepOpt(key, -1), 'step');
+        pill(MW - 64 - 110, y, 100, 100, '+', () => stepOpt(key, 1), 'step');
+      });
+      pill(64, 835, 410, 80, T.vrReset || 'Reset', () => { Object.assign(cfg, DEF); applyVr(); saveVr(); });
+      pill(MW - 64 - 410, 835, 410, 80, T.hHelp || 'Controls', () => setMenu(true, 'help'));
+      pill(64, 940, 410, 90, T.vrPause || 'Pause · leave VR', () => { setMenu(false); app.xr.end(); });
+      pill(MW - 64 - 410, 940, 410, 90, T.vrClose || 'Close', () => setMenu(false), 'primary');
+    }
     mTex.setSource(mCanvas); mDirty = false;
   };
-  const setMenu = (on) => {
-    menuOpen = on; menu.enabled = on;
+  const setMenu = (on, mode = 'menu') => {
+    menuOpen = on; menu.enabled = on; mMode = mode; mHelpUntil = on && mode === 'help' ? performance.now() + 20000 : 0;
     if (!on) { mHover = null; return; }
     const cp = camera.getPosition(), f = camera.forward;
     const hx = f.x, hz = f.z, hl = Math.hypot(hx, hz) || 1;
@@ -1317,6 +1346,11 @@ async function main() {
     for (const src of app.xr.input.inputSources) if (src.gamepad?.buttons?.[5]?.pressed) pressed = true;
     if (pressed && !mPrev) setMenu(!menuOpen);
     mPrev = pressed;
+    let ax = false;
+    for (const src of app.xr.input.inputSources) if (src.gamepad?.buttons?.[4]?.pressed) ax = true;
+    aHold = ax ? aHold + dt : 0;
+    if (aHold > 1.0) { aHold = -1e9; setMenu(false); app.xr.end(); return; }
+    if (menuOpen && mHelpUntil && performance.now() > mHelpUntil) setMenu(false);
     mFps = mFps * 0.95 + (1 / Math.max(dt, 1e-3)) * 0.05;
     if (!menuOpen) return;
     let hov = null;
@@ -1329,7 +1363,7 @@ async function main() {
     const r = menuHit(hands[src.handedness]);
     if (r && r.i >= 0) { mHits[r.i].fn(); mDirty = true; }
   };
-  if (EDIT) window.__vr = Object.assign(window.__vr || {}, { cfg, menu: () => ({ open: menuOpen, hits: mHits, hover: mHover }), setMenu, drawMenu, png: () => mCanvas.toDataURL(),
+  if (EDIT) window.__vr = Object.assign(window.__vr || {}, { cfg, menu: () => ({ open: menuOpen, mode: mMode, hits: mHits, hover: mHover }), setMenu, drawMenu, png: () => mCanvas.toDataURL(), hit: (side) => { const r = menuHit(hands[side]); return r && { i: r.i, u: r.u, v: r.v, t: r.t, h: mHits[1] }; },
     btnWorld: (i) => { const b = mHits[i]; const v = new pc.Vec3(((b.x + b.w / 2) / MW - 0.5) * MSX, (0.5 - (b.y + b.h / 2) / MH) * MSY, 0); return menu.getWorldTransform().transformPoint(v, new pc.Vec3()); } });
   const xrSelect = (src) => {
     if (menuOpen) { menuClick(src); return; }
@@ -1337,11 +1371,10 @@ async function main() {
   };
   app.xr?.input.on('add', (src) => src.on('selectstart', () => xrSelect(src)));
   const vrBtn = document.createElement('button');
-  vrBtn.textContent = T.enterVR;
-  vrBtn.style.cssText = 'position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:40;display:none;padding:12px 22px;border-radius:999px;'
-    + 'border:1px solid rgba(255,255,255,.4);background:rgba(18,18,20,.88);color:#fff;font:600 15px Inter,system-ui,sans-serif;cursor:pointer';
-  document.body.appendChild(vrBtn);
-  const vrAvailable = () => { if (useLod && app.xr?.isAvailable(pc.XRTYPE_VR)) vrBtn.style.display = 'block'; };
+  vrBtn.textContent = T.enterVR; vrBtn.className = 'enter vr hidden';
+  const enterRow = document.createElement('div'); enterRow.className = 'enter-row';
+  enter.parentNode.insertBefore(enterRow, enter); enterRow.append(vrBtn, enter);
+  const vrAvailable = () => { const on = useLod && app.xr?.isAvailable(pc.XRTYPE_VR); vrBtn.classList.toggle('hidden', !on); enter.classList.toggle('sec', !!on); enterRow.classList.toggle('two', !!on); };
   app.xr?.on(`available:${pc.XRTYPE_VR}`, vrAvailable);
   vrAvailable();
   vrBtn.addEventListener('click', () => {
@@ -1354,7 +1387,8 @@ async function main() {
   app.xr?.on('start', () => {
     inXr = true;
     applyVr();
-    vrBtn.style.display = 'none';
+    vrBtn.classList.add('hidden');
+    setTimeout(() => { if (inXr) setMenu(true, 'help'); }, 900);
     if (!entered) start(); else active = true;
   });
   app.xr?.on('end', () => {
