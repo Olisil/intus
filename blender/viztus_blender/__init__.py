@@ -23,7 +23,7 @@ UA = "ViztusBlender/0.1 (+https://www.viztus.com)"
 bl_info = {
     "name": "Viztus",
     "author": "Nassau AB",
-    "version": (0, 1, 0),
+    "version": (0, 1, 1),
     "blender": (5, 3, 0),
     "location": "3D Viewport → Sidebar (N) → Viztus",
     "description": "Bring your Viztus tours into Blender",
@@ -251,6 +251,7 @@ def import_tour(context, tour_id, info, folder):
             if o.name not in kids["collision"].objects:
                 kids["collision"].objects.link(o)
             o["viztus_id"] = tour_id
+            o.display_type = "WIRE"          # wireframe by default, so you see the splat through the walls
     else:
         notes.append(L("no collision model", "ingen kollisionsmodell"))
 
@@ -419,6 +420,22 @@ class VZ_OT_get(Operator):
         self._finish(context)
 
 
+class VZ_OT_wire(Operator):
+    bl_idname = "viztus.collision_wire"
+    bl_label = "Wireframe"
+    bl_description = "Show the collision model as wireframe or as solid surfaces"
+
+    tour_id: StringProperty()
+
+    def execute(self, context):
+        c = local_collections(self.tour_id).get("collision")
+        objs = [o for o in (c.objects if c else []) if o.type == "MESH"]
+        solid = bool(objs) and all(o.display_type == "WIRE" for o in objs)
+        for o in objs:
+            o.display_type = "SOLID" if solid else "WIRE"
+        return {"FINISHED"}
+
+
 class VZ_OT_remove(Operator):
     bl_idname = "viztus.remove_tour"
     bl_label = "Remove from scene"
@@ -491,10 +508,14 @@ class VZ_PT_main(Panel):
                     r = box.row(align=True)
                     r.prop(c, "hide_viewport", text=label, icon=icon, invert_checkbox=True, toggle=True)
                     r.prop(c, "hide_render", text="", icon="RESTRICT_RENDER_OFF" if not c.hide_render else "RESTRICT_RENDER_ON", emboss=False, invert_checkbox=False)
+            cc = cols.get("collision")
+            if cc and any(o.type == "MESH" for o in cc.objects):
+                wire = all(o.display_type == "WIRE" for o in cc.objects if o.type == "MESH")
+                box.operator("viztus.collision_wire", text=L("Collision as wireframe", "Kollision som trådmodell"), icon="MOD_WIREFRAME", depress=wire).tour_id = it.tour_id
             box.operator("viztus.remove_tour", text=L("Remove from scene", "Ta bort från scenen"), icon="TRASH").tour_id = it.tour_id
 
 
-CLASSES = (VZ_Prefs, VZ_Tour, VZ_UL_tours, VZ_OT_refresh, VZ_OT_logout, VZ_OT_get, VZ_OT_remove, VZ_PT_main)
+CLASSES = (VZ_Prefs, VZ_Tour, VZ_UL_tours, VZ_OT_refresh, VZ_OT_logout, VZ_OT_get, VZ_OT_wire, VZ_OT_remove, VZ_PT_main)
 
 
 def register():

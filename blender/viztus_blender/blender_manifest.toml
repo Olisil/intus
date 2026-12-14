@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "viztus_blender"
-version = "0.1.0"
+version = "0.1.1"
 name = "Viztus"
 tagline = "Bring your Viztus tours into Blender"
 maintainer = "Nassau AB <hello@nassau.se>"
