@@ -12,7 +12,7 @@ from bpy.app.handlers import persistent
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, PointerProperty
 from bpy.types import Operator, Panel, PropertyGroup
 
-from . import fx
+from . import fx, relight
 
 REST = "VZFX rest · "
 AXES = {"Z": (0, 0, 1), "-Z": (0, 0, -1), "X": (1, 0, 0), "-X": (-1, 0, 0), "Y": (0, 1, 0), "-Y": (0, -1, 0)}
@@ -113,6 +113,23 @@ class VZ_FX(PropertyGroup):
     origin: PointerProperty(name="Origin", type=bpy.types.Object, update=_upd, description="Where the effect starts. Empty = the middle of the splat")
     progress: FloatProperty(name="Progress", default=1.0, min=0.0, max=1.0, update=_upd, description="0 = hidden, 1 = whole (reversed when it vanishes). Keyframe it")
     reverse: BoolProperty(name="Vanish", default=False, update=_upd, description="Run the reveal backwards: the splat disappears as progress goes up")
+    # more looks (colour ramps, clip, grade, simplify, clean) and the SplatPort-style reveals
+    ramp: EnumProperty(name="Colours", items=[("SPECTRUM", "Spectrum", ""), ("FIRE", "Fire", ""), ("ICE", "Ice", ""), ("MONO", "Mono", "")], default="SPECTRUM", update=_upd)
+    clip_obj: PointerProperty(name="Box", type=bpy.types.Object, update=_upd, description="The object whose box cuts the splat: move, rotate and scale it")
+    invert: BoolProperty(name="Keep outside", default=False, update=_upd)
+    exposure: FloatProperty(name="Exposure", default=0.0, min=-6.0, max=6.0, update=_upd, description="In stops")
+    contrast: FloatProperty(name="Contrast", default=1.0, min=0.0, max=3.0, update=_upd)
+    hue: FloatProperty(name="Hue shift", default=0.0, min=-1.0, max=1.0, update=_upd, description="In turns of the colour wheel (0.25 = a quarter)")
+    sat: FloatProperty(name="Saturation", default=0.0, min=-1.0, max=3.0, update=_upd, description="0 = unchanged, -1 = grey, more = stronger colours")
+    keep: FloatProperty(name="Keep", default=0.25, min=0.005, max=1.0, subtype="FACTOR", update=_upd, description="The share of splats that stay")
+    min_count: IntProperty(name="Min neighbours", default=4, min=1, max=200, update=_upd, description="A splat alone in its block (fewer than this many) is removed")
+    shrink: FloatProperty(name="Shrink", default=0.5, min=0.0, max=1.0, update=_upd)
+    roundness: FloatProperty(name="Roundness", default=0.6, min=0.0, max=1.0, update=_upd, description="How much flat splats turn into round points")
+    ease: FloatProperty(name="Ease power", default=2.0, min=0.1, max=8.0, update=_upd, description="1 = even speed, more = starts slowly and speeds up")
+    dist_inf: FloatProperty(name="Distance delay", default=0.5, min=0.0, max=2.0, update=_upd, description="Splats far from the target start later")
+    falloff: FloatProperty(name="Glow falloff", default=2.0, min=0.1, max=10.0, update=_upd)
+    displace: FloatProperty(name="Edge displacement", default=0.3, min=0.0, max=3.0, update=_upd)
+    directional: BoolProperty(name="Directional", default=False, update=_upd, description="Grow along the direction instead of out from the origin")
     # morph
     src_a: PointerProperty(type=bpy.types.Object)
     src_b: PointerProperty(type=bpy.types.Object)
@@ -126,27 +143,121 @@ def params(o, f):
     fps = scn.render.fps / max(scn.render.fps_base, 1e-6)
     p = {"amount": f.amount, "size": f.size, "cells": f.cells, "speed": f.speed, "seed": f.seed, "edge": f.edge, "glow": f.glow,
          "glow_color": tuple(f.glow_color), "axis": np.array(AXES[f.axis], np.float32), "time": scn.frame_current / fps + (scn.frame_subframe / fps),
-         "progress": f.progress, "reverse": f.reverse}
+         "progress": f.progress, "reverse": f.reverse, "ramp": f.ramp, "invert": f.invert, "exposure": f.exposure, "contrast": f.contrast,
+         "hue": f.hue, "sat": f.sat, "keep": f.keep, "min_count": f.min_count, "shrink": f.shrink, "roundness": f.roundness, "ease": f.ease,
+         "dist_inf": f.dist_inf, "falloff": f.falloff, "displace": f.displace, "directional": f.directional, "clip_m": None}
+    if f.clip_obj and f.kind != "MORPH":
+        p["clip_m"] = box_matrix(o, f.clip_obj)
     if f.origin:
         loc = o.matrix_world.inverted() @ f.origin.matrix_world.translation if f.kind != "MORPH" else f.origin.matrix_world.translation
         p["origin"] = np.array(loc, np.float32)
     return p
 
 
+def box_matrix(o, b):
+    """Splat-local space -> the unit box of object b (an Empty cube, or the bounding box of a mesh)."""
+    from mathutils import Matrix, Vector
+    if b.type == "EMPTY":
+        B = b.matrix_world @ Matrix.Diagonal(Vector((b.empty_display_size,) * 3)).to_4x4()
+    else:
+        bb = [Vector(v) for v in b.bound_box]
+        lo = Vector((min(v.x for v in bb), min(v.y for v in bb), min(v.z for v in bb)))
+        hi = Vector((max(v.x for v in bb), max(v.y for v in bb), max(v.z for v in bb)))
+        c, h = (lo + hi) * 0.5, [max((hi[i] - lo[i]) * 0.5, 1e-4) for i in range(3)]
+        B = b.matrix_world @ Matrix.Translation(c) @ Matrix.Diagonal(Vector(h)).to_4x4()
+    try:
+        return np.array(B.inverted() @ o.matrix_world, np.float32)
+    except Exception:
+        return None
+
+
+# ---------------------------------------------------------------- relighting
+_rl = {}
+QUALITY = {"LOW": 64, "MEDIUM": 112, "HIGH": 192}
+
+
+def _upd_rl(self, context):
+    try:
+        evaluate(self.id_data)
+    except Exception as e:  # noqa: BLE001
+        print("Viztus relight:", e)
+
+
+class VZ_RL(PropertyGroup):
+    enabled: BoolProperty(default=False)
+    response: FloatProperty(name="Light response", default=1.0, min=0.0, max=1.0, subtype="FACTOR", update=_upd_rl,
+                            description="0 = the captured look as it is, 1 = lit only by your lights")
+    ambient: FloatProperty(name="Ambient", default=0.3, min=0.0, max=5.0, update=_upd_rl, description="Light from everywhere, so shadows are not black")
+    ambient_color: FloatVectorProperty(name="Ambient colour", subtype="COLOR", size=3, default=(0.8, 0.88, 1.0), min=0.0, max=1.0, update=_upd_rl)
+    exposure: FloatProperty(name="Exposure", default=0.0, min=-6.0, max=6.0, update=_upd_rl, description="In stops")
+    wrap: FloatProperty(name="Soft light", default=0.15, min=0.0, max=1.0, subtype="FACTOR", update=_upd_rl, description="Lets light wrap round edges, so surfaces facing away are not dead dark")
+    shadows: BoolProperty(name="Shadows", default=True, update=_upd_rl)
+    density: FloatProperty(name="Shadow density", default=1.0, min=0.0, max=8.0, update=_upd_rl, description="How strongly splats block light. Lower it if dense scans get dark patches")
+    softness: IntProperty(name="Softness", default=1, min=0, max=4, update=_upd_rl, description="Blurs the shadows. Raise it if lit splats look grainy")
+    quality: EnumProperty(name="Quality", items=[("LOW", "Low", "Fast"), ("MEDIUM", "Medium", ""), ("HIGH", "High", "Finer shadows, slower")], default="MEDIUM", update=_upd_rl)
+
+
+def scene_lights(scn):
+    """The lights of the scene as relight.py wants them."""
+    out = []
+    for ob in scn.objects:
+        if ob.type != "LIGHT" or ob.hide_render:
+            continue
+        ld = ob.data
+        M = np.array(ob.matrix_world, np.float32)
+        z = M[:3, 2] / max(float(np.linalg.norm(M[:3, 2])), 1e-9)
+        col = np.array(ld.color, np.float32) * float(ld.energy)
+        if ld.type == "SUN":
+            out.append({"type": "SUN", "dir": z, "color": col})
+        elif ld.type == "SPOT":
+            out.append({"type": "SPOT", "pos": M[:3, 3].copy(), "axis": -z, "cone": float(ld.spot_size), "blend": float(ld.spot_blend), "color": col})
+        else:
+            out.append({"type": "POINT", "pos": M[:3, 3].copy(), "color": col})
+    return out
+
+
+def relit_colours(o, rest):
+    """The splat's colours lit by the scene. The geometry (normals, shadow grid) and each light's shadows are kept between calls."""
+    l = o.viztus_light
+    P, C, A, S, Q = rest
+    res = QUALITY.get(l.quality, 112)
+    gkey = (res, round(l.density, 3), l.softness, len(P), tuple(np.round(np.array(o.matrix_world).ravel(), 4)))
+    c = _rl.get(o.name)
+    if not c or c["gkey"] != gkey:
+        W = world_arrays(o, rest)
+        G = relight.prepare(W[0], W[2], W[3], W[4], res, l.density, l.softness)
+        c = {"gkey": gkey, "G": G, "Pw": W[0], "T": {}, "ckey": None, "C": None}
+        _rl[o.name] = c
+    lights = scene_lights(bpy.context.scene)
+    prm = {"ambient": np.array(l.ambient_color, np.float32) * l.ambient, "exposure": l.exposure, "wrap": l.wrap, "shadows": l.shadows,
+           "response": l.response}
+    ckey = repr([(L_["type"], tuple(np.round(L_.get("dir", L_.get("pos", (0, 0, 0))), 3)), tuple(np.round(L_["color"], 3)),
+                  round(L_.get("cone", 0), 3)) for L_ in lights]) + repr((float(l.ambient), tuple(np.round(l.ambient_color, 3)), l.exposure, l.wrap, l.shadows, l.response))
+    if c["ckey"] != ckey:
+        if len(c["T"]) > 24:
+            c["T"].clear()
+        c["C"] = relight.relight(c["Pw"], C, A, S, Q, lights, prm, G=c["G"], T_cache=c["T"])
+        c["ckey"] = ckey
+    return c["C"]
+
+
 def evaluate(o):
     global _busy
     f = o.viztus_fx
-    if not f.enabled or _busy:
+    l = o.viztus_light
+    if not (f.enabled or l.enabled) or _busy:
         return
     _busy = True
     try:
         p = params(o, f)
-        if f.kind == "MORPH":
+        if f.kind == "MORPH" and f.enabled:
             a, b = f.src_a, f.src_b
             if not (is_splat(a) and is_splat(b)):
                 return
-            ra = world_arrays(a, rest_of(a) if a.viztus_fx.enabled and rest_of(a) else read(a.data))
-            rb = world_arrays(b, rest_of(b) if b.viztus_fx.enabled and rest_of(b) else read(b.data))
+
+            def src(x):
+                return world_arrays(x, rest_of(x) if (x.viztus_fx.enabled or x.viztus_light.enabled) and rest_of(x) else read(x.data))
+            ra, rb = src(a), src(b)
             if f.morph_mode == "POINTS":
                 out = fx.morph_points(ra, rb, f.progress, p)
             else:
@@ -159,10 +270,15 @@ def evaluate(o):
         rest = rest_of(o)
         if rest is None:
             return
-        if f.kind == "STATIC":
-            out = fx.apply_effect("STATIC", f.static, rest, p)
+        base = rest
+        if l.enabled:
+            base = (rest[0], relit_colours(o, rest), rest[2], rest[3], rest[4])
+        if f.enabled and f.kind == "STATIC":
+            out = fx.apply_effect("STATIC", f.static, base, p)
+        elif f.enabled:
+            out = fx.apply_effect("REVEAL", f.reveal, base, p)
         else:
-            out = fx.apply_effect("REVEAL", f.reveal, rest, p)
+            out = base
         write(o.data, out)
     finally:
         _busy = False
@@ -171,7 +287,7 @@ def evaluate(o):
 @persistent
 def on_frame(*_):
     for o in bpy.data.objects:
-        if o.type == "POINTCLOUD" and o.viztus_fx.enabled:
+        if o.type == "POINTCLOUD" and (o.viztus_fx.enabled or o.viztus_light.enabled):
             try:
                 evaluate(o)
             except Exception as e:  # noqa: BLE001
@@ -181,6 +297,7 @@ def on_frame(*_):
 @persistent
 def on_load(*_):
     _cache.clear()
+    _rl.clear()
     on_frame()
 
 
@@ -190,6 +307,32 @@ def defaults_for(P, f):
     ext = float(np.max(hi - lo))
     f.size = max(ext / 6.0, 0.05)
     f.cells = max(ext / 40.0, 0.05)
+
+
+def ensure_rest(o):
+    """Keep the original of a splat in a hidden copy, so everything can be taken off again."""
+    f = o.viztus_fx
+    if f.rest and bpy.data.pointclouds.get(f.rest):
+        return
+    rest = o.data.copy()
+    rest.name = REST + o.name
+    rest.use_fake_user = True
+    f.rest = rest.name
+    defaults_for(read(rest)[0], f)
+
+
+def make_clip_box(o, context):
+    """An Empty cube around the middle of the splat, to cut with."""
+    P = world_arrays(o, read(o.data))[0]
+    lo, hi = np.percentile(P, 0.5, axis=0), np.percentile(P, 99.5, axis=0)
+    e = bpy.data.objects.new("Viztus clip box", None)
+    e.empty_display_type = "CUBE"
+    e.empty_display_size = 1.0
+    e.location = tuple((lo + hi) * 0.5)
+    e.scale = tuple(np.maximum((hi - lo) * 0.5 * 0.6, 0.05))
+    e["viztus_auto"] = True
+    context.collection.objects.link(e)
+    return e
 
 
 class VZ_OT_fx_add(Operator):
@@ -205,20 +348,30 @@ class VZ_OT_fx_add(Operator):
             self.report({"ERROR"}, L("Select a splat first.", "Markera en splat först."))
             return {"CANCELLED"}
         f = o.viztus_fx
-        if not f.enabled:
-            rest = o.data.copy()
-            rest.name = REST + o.name
-            rest.use_fake_user = True
-            f.rest = rest.name
-            defaults_for(read(rest)[0], f)
+        ensure_rest(o)
         wm = context.window_manager
         f.kind = self.kind
         if self.kind == "STATIC":
             f.static = self.effect or wm.viztus_fx_static
             f.progress = 1.0
+            if f.static == "GRADE":
+                f.hue, f.sat = 0.1, 0.4
+            elif f.static == "CLIP" and not f.clip_obj:
+                f.clip_obj = make_clip_box(o, context)
         else:
             f.reveal = self.effect or wm.viztus_fx_reveal
             f.progress = 0.5
+            if f.reveal == "ATTRACT":
+                f.hue, f.sat, f.shrink, f.roundness, f.edge, f.amount = 0.25, 0.5, 0.8, 0.7, 0.4, 0.3
+                if not f.origin:
+                    e = bpy.data.objects.new("Viztus attract target", None)
+                    e.empty_display_type = "SPHERE"
+                    e.empty_display_size = max(f.size * 0.3, 0.05)
+                    P = world_arrays(o, read(o.data))[0]
+                    e.location = tuple(np.percentile(P, 50, axis=0) + np.array([0, 0, np.ptp(P[:, 2])]) * 0.8)
+                    e["viztus_auto"] = True
+                    context.collection.objects.link(e)
+                    f.origin = e
         f.enabled = True
         evaluate(o)
         return {"FINISHED"}
@@ -240,6 +393,36 @@ def _fcurves(o):
                     yield cb.fcurves, fc
 
 
+def _drop_fcurves(o, prefix):
+    for coll, fc in list(_fcurves(o)):
+        if fc.data_path.startswith(prefix):
+            coll.remove(fc)
+
+
+def _drop_helpers(f):
+    for ob in (f.clip_obj, f.origin):
+        if ob and ob.get("viztus_auto"):
+            bpy.data.objects.remove(ob)
+
+
+def release(o, restore):
+    """Take everything off a splat: its effect and its relight. restore=False keeps what is on it now (a bake)."""
+    f, l = o.viztus_fx, o.viztus_light
+    rest = bpy.data.pointclouds.get(f.rest)
+    if restore and rest:
+        write(o.data, read(rest))
+    _drop_helpers(f)
+    f.enabled = False
+    l.enabled = False
+    _drop_fcurves(o, "viztus_fx.")
+    _drop_fcurves(o, "viztus_light.")
+    _cache.pop(f.rest, None)
+    _rl.pop(o.name, None)
+    if rest:
+        bpy.data.pointclouds.remove(rest)
+    f.rest = ""
+
+
 class VZ_OT_fx_remove(Operator):
     bl_idname = "viztus.fx_remove"
     bl_label = "Remove effect"
@@ -252,23 +435,86 @@ class VZ_OT_fx_remove(Operator):
             return {"CANCELLED"}
         f = o.viztus_fx
         if f.kind == "MORPH":
-            for s in (f.src_a, f.src_b):
-                if s:
-                    s.hide_viewport = False
-                    s.hide_render = False
+            for s_ in (f.src_a, f.src_b):
+                if s_:
+                    s_.hide_viewport = False
+                    s_.hide_render = False
             bpy.data.objects.remove(o)
             return {"FINISHED"}
-        rest = bpy.data.pointclouds.get(f.rest)
-        if not self.bake and rest:
-            write(o.data, read(rest))
-        f.enabled = False
-        for coll, fc in list(_fcurves(o)):
-            if fc.data_path.startswith("viztus_fx."):
-                coll.remove(fc)
-        _cache.pop(f.rest, None)
-        if rest:
-            bpy.data.pointclouds.remove(rest)
-        f.rest = ""
+        if o.viztus_light.enabled and not self.bake:       # the relight stays
+            _drop_helpers(f)
+            f.enabled = False
+            _drop_fcurves(o, "viztus_fx.")
+            evaluate(o)
+            return {"FINISHED"}
+        release(o, restore=not self.bake)
+        return {"FINISHED"}
+
+
+class VZ_OT_relight_add(Operator):
+    bl_idname = "viztus.relight_add"
+    bl_label = "Relight"
+    bl_description = "Light this splat with the lights of the scene, with shadows. The original is kept, so it can be taken off again"
+
+    def execute(self, context):
+        o = context.active_object
+        if not is_splat(o) or o.viztus_fx.kind == "MORPH":
+            self.report({"ERROR"}, L("Select a splat first.", "Markera en splat först."))
+            return {"CANCELLED"}
+        ensure_rest(o)
+        o.viztus_light.enabled = True
+        if not scene_lights(context.scene):
+            bpy.ops.viztus.add_sun()
+        _rl.pop(o.name, None)
+        evaluate(o)
+        return {"FINISHED"}
+
+
+class VZ_OT_relight_update(Operator):
+    bl_idname = "viztus.relight_update"
+    bl_label = "Update lighting"
+    bl_description = "Work out the light again (after moving a light or the splat)"
+
+    def execute(self, context):
+        o = context.active_object
+        if o and o.viztus_light.enabled:
+            _rl.pop(o.name, None)
+            evaluate(o)
+        return {"FINISHED"}
+
+
+class VZ_OT_relight_remove(Operator):
+    bl_idname = "viztus.relight_remove"
+    bl_label = "Remove relight"
+    bl_description = "Take the lighting off and put the captured colours back"
+    bake: BoolProperty(default=False)
+
+    def execute(self, context):
+        o = context.active_object
+        if not o or not o.viztus_light.enabled:
+            return {"CANCELLED"}
+        if o.viztus_fx.enabled and not self.bake:          # the effect stays
+            o.viztus_light.enabled = False
+            _drop_fcurves(o, "viztus_light.")
+            _rl.pop(o.name, None)
+            evaluate(o)
+            return {"FINISHED"}
+        release(o, restore=not self.bake)
+        return {"FINISHED"}
+
+
+class VZ_OT_add_sun(Operator):
+    bl_idname = "viztus.add_sun"
+    bl_label = "Add a sun"
+    bl_description = "Add a sun light, tilted like afternoon light. Turn it with R and watch the shadows move"
+
+    def execute(self, context):
+        ld = bpy.data.lights.new("Viztus sun", "SUN")
+        ld.energy = 2.5
+        ob = bpy.data.objects.new("Viztus sun", ld)
+        ob.rotation_euler = (math.radians(50), math.radians(10), math.radians(35))
+        context.collection.objects.link(ob)
+        ob.location = (0, 0, 5)
         return {"FINISHED"}
 
 
@@ -330,7 +576,73 @@ class VZ_OT_morph(Operator):
         return {"FINISHED"}
 
 
-# ---------------------------------------------------------------- the panel
+# ---------------------------------------------------------------- the panels
+STATIC_UI = {
+    "RIPPLE": ("amount", "size", "speed", "axis", "origin", "seed"),
+    "GLITCH": ("amount", "size", "speed", "axis", "seed"),
+    "VOXELS": ("amount", "size", "speed", "cells", "seed"),
+    "TWIST": ("amount", "size", "speed", "axis", "seed"),
+    "PULSE": ("amount", "size", "speed", "origin", "seed"),
+    "NEON": ("amount", "size", "speed", "glow", "axis", "seed"),
+    "HOLOGRAM": ("amount", "size", "speed", "axis", "seed"),
+    "HEIGHT": ("ramp", "amount", "speed", "axis"),
+    "DEPTH": ("ramp", "amount", "speed", "origin"),
+    "NORMALS": ("amount",),
+    "CLIP": ("clip_obj", "invert", "edge", "glow", "glow_color"),
+    "GRADE": ("exposure", "contrast", "hue", "sat"),
+    "SIMPLIFY": ("keep", "seed"),
+    "CLEANUP": ("min_count", "cells", "size"),
+}
+REVEAL_UI = {
+    "BLOCKS": ("edge", "amount", "size", "cells", "glow", "glow_color", "axis", "origin", "speed", "seed"),
+    "GROW": ("edge", "amount", "size", "directional", "axis", "origin", "glow", "glow_color", "falloff", "displace", "shrink", "roundness", "hue", "sat", "speed", "seed"),
+    "ATTRACT": ("origin", "edge", "dist_inf", "ease", "amount", "size", "shrink", "roundness", "hue", "sat", "glow", "glow_color", "speed", "seed"),
+}
+LABELS = {("ATTRACT", "origin"): "Target", ("ATTRACT", "edge"): "Spread", ("ATTRACT", "amount"): "Wobble", ("GROW", "amount"): "Edge noise",
+          ("GROW", "origin"): "Origin", ("CLEANUP", "cells"): "Block size", ("CLEANUP", "size"): "Max splat size", ("CLIP", "edge"): "Soft edge"}
+
+
+class VZ_PT_relight(Panel):
+    bl_label = "Relight"
+    bl_idname = "VZ_PT_relight"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "Viztus"
+    bl_parent_id = "VZ_PT_root"
+
+    def draw(self, context):
+        lay = self.layout
+        o = context.active_object
+        if not is_splat(o) or o.viztus_fx.kind == "MORPH":
+            lay.label(text=L("Select a splat to light it.", "Markera en splat för att ljussätta den."), icon="INFO")
+            return
+        l = o.viztus_light
+        n = len(scene_lights(context.scene))
+        if not l.enabled:
+            lay.label(text=L("Lights and shadows on a scan.", "Ljus och skuggor på en skanning."))
+            lay.operator("viztus.relight_add", text=L("Relight this splat", "Ljussätt den här splatten"), icon="LIGHT_SUN")
+            return
+        col = lay.column()
+        col.prop(l, "response", slider=True)
+        col.label(text=(L("%d light(s) in the scene", "%d ljus i scenen") % n) if n else L("No lights: add one", "Inga ljus: lägg till ett"), icon="LIGHT" if n else "ERROR")
+        col.operator("viztus.add_sun", icon="LIGHT_SUN")
+        col.separator()
+        col.prop(l, "ambient")
+        col.prop(l, "ambient_color", text="")
+        col.prop(l, "exposure")
+        col.prop(l, "wrap")
+        col.separator()
+        col.prop(l, "shadows", toggle=True)
+        if l.shadows:
+            col.prop(l, "density")
+            col.prop(l, "softness")
+            col.prop(l, "quality")
+        col.operator("viztus.relight_update", icon="FILE_REFRESH")
+        row = lay.row(align=True)
+        row.operator("viztus.relight_remove", text=L("Remove", "Ta bort"), icon="X").bake = False
+        row.operator("viztus.relight_remove", text=L("Bake", "Baka in"), icon="CHECKMARK").bake = True
+
+
 class VZ_PT_fx(Panel):
     bl_label = "Splat FX"
     bl_idname = "VZ_PT_fx"
@@ -366,18 +678,7 @@ class VZ_PT_fx(Panel):
         col = lay.column()
         if f.kind == "STATIC":
             col.prop(f, "static", text="")
-            col.prop(f, "amount")
-            col.prop(f, "size")
-            col.prop(f, "speed")
-            if f.static == "VOXELS":
-                col.prop(f, "cells")
-            if f.static == "NEON":
-                col.prop(f, "glow")
-            if f.static in ("RIPPLE", "TWIST", "GLITCH", "NEON", "HOLOGRAM"):
-                col.prop(f, "axis")
-            if f.static in ("RIPPLE", "PULSE"):
-                col.prop(f, "origin")
-            col.prop(f, "seed")
+            names = STATIC_UI.get(f.static, ("amount", "size", "speed", "seed"))
         else:
             col.prop(f, "reveal", text="")
             r = col.row(align=True)
@@ -385,17 +686,16 @@ class VZ_PT_fx(Panel):
             r.prop(f, "reverse", toggle=True, text=L("Vanish", "Försvinn"))
             col.operator("viztus.fx_animate", text=L("Animate 0 → 1", "Animera 0 → 1"), icon="KEYFRAME")
             col.separator()
-            col.prop(f, "edge")
-            col.prop(f, "amount")
-            col.prop(f, "size")
-            col.prop(f, "glow")
-            col.prop(f, "glow_color", text="")
-            col.prop(f, "axis")
-            col.prop(f, "origin")
-            if f.reveal == "BLOCKS":
-                col.prop(f, "cells")
-            col.prop(f, "speed")
-            col.prop(f, "seed")
+            names = REVEAL_UI.get(f.reveal, ("edge", "amount", "size", "glow", "glow_color", "axis", "origin", "speed", "seed"))
+        key = f.static if f.kind == "STATIC" else f.reveal
+        for nm in names:
+            lab = LABELS.get((key, nm))
+            if nm == "glow_color":
+                col.prop(f, nm, text="")
+            elif lab:
+                col.prop(f, nm, text=lab)
+            else:
+                col.prop(f, nm)
         row = lay.row(align=True)
         row.operator("viztus.fx_remove", text=L("Remove", "Ta bort"), icon="X").bake = False
         row.operator("viztus.fx_remove", text=L("Bake", "Baka in"), icon="CHECKMARK").bake = True
@@ -431,13 +731,14 @@ class VZ_PT_fx(Panel):
         lay.operator("viztus.fx_remove", text=L("Remove morph (show the originals)", "Ta bort morf (visa originalen)"), icon="X")
 
 
-CLASSES = (VZ_FX, VZ_OT_fx_add, VZ_OT_fx_remove, VZ_OT_fx_animate, VZ_OT_morph, VZ_PT_fx)
+CLASSES = (VZ_FX, VZ_RL, VZ_OT_fx_add, VZ_OT_fx_remove, VZ_OT_relight_add, VZ_OT_relight_update, VZ_OT_relight_remove, VZ_OT_add_sun, VZ_OT_fx_animate, VZ_OT_morph, VZ_PT_fx, VZ_PT_relight)
 
 
 def register():
     for c in CLASSES:
         bpy.utils.register_class(c)
     bpy.types.Object.viztus_fx = PointerProperty(type=VZ_FX)
+    bpy.types.Object.viztus_light = PointerProperty(type=VZ_RL)
     wm = bpy.types.WindowManager
     wm.viztus_fx_static = EnumProperty(items=_enum(fx.STATIC), default="RIPPLE")
     wm.viztus_fx_reveal = EnumProperty(items=_enum(fx.REVEAL), default="RADIAL")
@@ -460,7 +761,8 @@ def unregister():
     for a in ("viztus_fx_static", "viztus_fx_reveal", "viztus_morph_b", "viztus_morph_mode", "viztus_morph_effect"):
         if hasattr(wm, a):
             delattr(wm, a)
-    if hasattr(bpy.types.Object, "viztus_fx"):
-        del bpy.types.Object.viztus_fx
+    for a_ in ("viztus_fx", "viztus_light"):
+        if hasattr(bpy.types.Object, a_):
+            delattr(bpy.types.Object, a_)
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)

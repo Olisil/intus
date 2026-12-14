@@ -89,6 +89,56 @@ def stage(prm, f):
     return np.clip((p * (1.0 + w) - f) / w, 0.0, 1.0)
 
 
+
+# ---------------------------------------------------------------- colour and normal helpers
+def hue_sat(C, hue, sat):
+    """Turn the hue (in turns; scalar or (n,)) and scale the saturation of linear colours."""
+    h = np.broadcast_to(np.asarray(hue, np.float32), (len(C),)) * TAU
+    c, s = np.cos(h)[:, None], np.sin(h)[:, None]
+    k = np.float32(1.0 / np.sqrt(3.0)) * np.ones(3, np.float32)
+    out = C * c + np.cross(k, C) * s + k[None, :] * (C @ k)[:, None] * (1 - c)
+    y = (C @ np.array([0.2126, 0.7152, 0.0722], np.float32))[:, None]
+    sat = np.asarray(sat, np.float32)
+    sat = sat[:, None] if sat.ndim else sat
+    return np.maximum(y + (out - y) * sat, 0.0).astype(np.float32)
+
+
+RAMPS = {
+    "SPECTRUM": [(0.0, (0.02, 0.05, 0.6)), (0.25, (0.02, 0.6, 0.8)), (0.5, (0.1, 0.8, 0.1)), (0.75, (0.9, 0.7, 0.02)), (1.0, (0.85, 0.05, 0.02))],
+    "FIRE": [(0.0, (0.02, 0.0, 0.0)), (0.35, (0.7, 0.05, 0.0)), (0.7, (1.0, 0.45, 0.02)), (1.0, (1.0, 0.95, 0.6))],
+    "ICE": [(0.0, (0.02, 0.03, 0.2)), (0.5, (0.1, 0.4, 0.9)), (1.0, (0.85, 0.95, 1.0))],
+    "MONO": [(0.0, (0.02, 0.02, 0.02)), (1.0, (1.0, 1.0, 1.0))],
+}
+
+
+def ramp(t, name):
+    pts = RAMPS.get(name, RAMPS["SPECTRUM"])
+    xs = [p[0] for p in pts]
+    return np.stack([np.interp(t, xs, [p[1][i] for p in pts]) for i in range(3)], 1).astype(np.float32)
+
+
+def tri(x):
+    """A triangle wave 0..1..0, so a scrolling ramp has no seam."""
+    return 1.0 - np.abs(2.0 * (x - np.floor(x)) - 1.0)
+
+
+def normals(S, Q):
+    """The direction a splat faces: its shortest axis, as a unit vector (n, 3). The sign is arbitrary."""
+    q = Q / np.maximum(np.linalg.norm(Q, axis=1, keepdims=True), 1e-9)
+    w, x, y, z = q[:, 0], q[:, 1], q[:, 2], q[:, 3]
+    c0 = np.stack([1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y)], 1)
+    c1 = np.stack([2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x)], 1)
+    c2 = np.stack([2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)], 1)
+    i = np.argmin(S, axis=1)[:, None]
+    n = np.where(i == 0, c0, np.where(i == 1, c1, c2))
+    return n.astype(np.float32)
+
+
+def _mix(C, target, k):
+    k = float(np.clip(k, 0.0, 1.0))
+    return (C * (1 - k) + target * k).astype(np.float32)
+
+
 # ---------------------------------------------------------------- STATIC effects
 def s_ripple(P, C, A, S, Q, prm):
     """Rings run out from the origin and lift the splat."""
@@ -196,6 +246,74 @@ def s_hologram(P, C, A, S, Q, prm):
     side = np.cross(F["ax"], (0, 0, 1) if abs(F["ax"][2]) < 0.9 else (1, 0, 0)).astype(np.float32)
     side /= np.linalg.norm(side)
     return (P + shiver[:, None] * side[None, :]).astype(np.float32), C2.astype(np.float32), A2.astype(np.float32), S, Q
+
+
+
+# --- the "look" effects (what a point cloud viewer shows: colour by height, distance, normals; clip; grade; simplify; clean)
+def s_height(P, C, A, S, Q, prm):
+    """Colour by height (or along the chosen direction), like a scalar shader in a point cloud viewer."""
+    F = frame(P, prm)
+    t = tri(F["u"] + float(prm["time"]) * float(prm["speed"]) * 0.05)
+    return P, _mix(C, ramp(t, prm.get("ramp", "SPECTRUM")), prm["amount"]), A, S, Q
+
+
+def s_depth(P, C, A, S, Q, prm):
+    """Colour by distance from the origin: rings of colour that can travel."""
+    F = frame(P, prm)
+    t = tri(F["d"] * 1.0 + float(prm["time"]) * float(prm["speed"]) * 0.05)
+    return P, _mix(C, ramp(t, prm.get("ramp", "SPECTRUM")), prm["amount"]), A, S, Q
+
+
+def s_normals(P, C, A, S, Q, prm):
+    """Colour by which way each splat faces (the normal map look)."""
+    n = np.abs(normals(S, Q))
+    return P, _mix(C, np.clip(n * 0.9 + 0.1, 0, 1), prm["amount"]), A, S, Q
+
+
+def s_clip(P, C, A, S, Q, prm):
+    """Cut the splat with a box (an object you move and scale), keeping what is inside - or outside. The cut can glow."""
+    m = prm.get("clip_m")
+    if m is None:
+        F = frame(P, prm)
+        half = np.maximum(F["size"] * 0.5 * max(float(prm["amount"]), 0.05), 1e-4)
+        u = (P - F["centre"]) / half
+    else:
+        m = np.asarray(m, np.float32)
+        u = P @ m[:3, :3].T + m[:3, 3]
+    r = np.max(np.abs(u), axis=1)
+    w = max(float(prm.get("edge", 0.25)), 0.02) * 0.25
+    inside = 1.0 - smooth((r - 1.0) / w + 0.5) if not prm.get("invert") else smooth((r - 1.0) / w + 0.5)
+    rim = np.exp(-(((r - 1.0) / (w * 1.5)) ** 2))
+    keep = inside > 0.002
+    C = glow_add(C, rim * (inside > 0.01), prm) if float(prm.get("glow", 0)) > 0 else C
+    return P[keep], C[keep], (A * inside)[keep], (S * (0.3 + 0.7 * inside)[:, None])[keep], Q[keep]
+
+
+def s_grade(P, C, A, S, Q, prm):
+    """Colour grade: exposure, contrast, hue and saturation."""
+    C = C * np.float32(2.0 ** float(prm.get("exposure", 0.0)))
+    k = float(prm.get("contrast", 1.0))
+    C = np.maximum((C - 0.18) * k + 0.18, 0.0)
+    return P, hue_sat(C, float(prm.get("hue", 0.0)), 1.0 + float(prm.get("sat", 0.0))), A, S, Q
+
+
+def s_simplify(P, C, A, S, Q, prm):
+    """Keep only a share of the splats and make those bigger: a light version for fast work."""
+    keep = float(np.clip(prm.get("keep", 0.25), 0.005, 1.0))
+    m = rnd(len(P), prm["seed"], 3) < keep
+    f = np.float32((1.0 / keep) ** (1.0 / 3.0))
+    return P[m], C[m], A[m], S[m] * f, Q[m]
+
+
+def s_cleanup(P, C, A, S, Q, prm):
+    """Remove floaters: splats alone in space (fewer than `min_count` neighbours in their cell), too big, or almost invisible."""
+    cell = max(float(prm["cells"]), 1e-3)
+    ijk = np.floor((P - P.min(0)) / cell).astype(np.int64)
+    dims = ijk.max(0) + 1
+    flat = (ijk[:, 0] * dims[1] + ijk[:, 1]) * dims[2] + ijk[:, 2]
+    _, inv, cnt = np.unique(flat, return_inverse=True, return_counts=True)
+    keep = (cnt[inv] >= int(prm.get("min_count", 4))) & (S.max(1) <= float(prm["size"])) & (A > 0.02)
+    return P[keep], C[keep], A[keep], S[keep], Q[keep]
 
 
 # ---------------------------------------------------------------- REVEAL effects (progress 0 -> 1)
@@ -315,6 +433,50 @@ def r_blocks(P, C, A, S, Q, prm):
     return P, C2.astype(np.float32), A * vis, S, Q
 
 
+def _roundish(S, k):
+    """k = 0 leaves the shape, 1 makes every splat a round point of the same volume (k may be (n,))."""
+    k = np.asarray(k, np.float32)
+    k = k[:, None] if k.ndim else k
+    m = np.cbrt(np.prod(np.maximum(S, 1e-9), axis=1, keepdims=True))
+    return (S * (1 - k) + m * k).astype(np.float32)
+
+
+def r_grow(P, C, A, S, Q, prm):
+    """The splat grows out of the origin (or along a direction) behind a ragged, glowing front. Splats at the front are small and round."""
+    F = frame(P, prm)
+    f = F["u"] if prm.get("directional") else F["d"]
+    nz = noise1(P, 1.0 / max(prm["size"], 1e-3), prm["seed"])
+    f = np.clip(f + (nz - 0.5) * float(prm["amount"]) * 0.35, 0, 1)
+    q = stage(prm, f)
+    front = np.sin(q * np.pi) * ((q > 0) & (q < 1))
+    near = (1.0 - smooth(q)) * (q > 0)
+    sh = 1.0 - float(prm.get("shrink", 0.5)) * near
+    S2 = _roundish(S, float(prm.get("roundness", 0.6)) * near) * sh[:, None]
+    disp = sinnoise(P, 1.0 / max(prm["size"], 1e-3), float(prm["time"]) * float(prm["speed"]), prm["seed"]) * (front * float(prm.get("displace", 0.3)) * prm["size"] * 0.3)[:, None]
+    g = front ** max(float(prm.get("falloff", 2.0)), 0.1)
+    C2 = hue_sat(C, float(prm.get("hue", 0.0)) * front, 1.0 + float(prm.get("sat", 0.0)) * front) if (prm.get("hue") or prm.get("sat")) else C
+    return (P + disp).astype(np.float32), glow_add(C2, g, prm), A * smooth(q * 4.0), S2, Q
+
+
+def r_attract(P, C, A, S, Q, prm):
+    """Every splat is pulled into the origin object, one after the other: a wave. They shrink, turn into round points and change hue on the way.
+    (Run forward the splat appears out of the origin; with Vanish it is sucked in.)"""
+    n = len(P)
+    F = frame(P, prm)
+    a = 1.0 - float(np.clip(prm.get("progress", 1.0), 0, 1))
+    spread, dinf = max(float(prm.get("edge", 0.4)), 0.02), float(prm.get("dist_inf", 0.5))
+    delay = 0.7 * (spread * rnd(n, prm["seed"], 5) + dinf * F["d"]) / (spread + dinf + 1e-6)
+    lp = np.clip((a - delay) / 0.3, 0.0, 1.0)
+    e = lp ** max(float(prm.get("ease", 2.0)), 0.1)
+    org = F["org"]
+    wob = sinnoise(P, 1.0 / max(prm["size"], 1e-3), float(prm["time"]) * float(prm["speed"]), prm["seed"]) * (np.sin(lp * np.pi) * float(prm["amount"]) * prm["size"] * 0.5)[:, None]
+    P2 = P + (org - P) * e[:, None] + wob
+    S2 = _roundish(S, float(prm.get("roundness", 0.7)) * lp) * (1.0 - float(prm.get("shrink", 0.8)) * e)[:, None]
+    C2 = hue_sat(C, float(prm.get("hue", 0.25)) * e, 1.0 + float(prm.get("sat", 0.5)) * e)
+    C2 = glow_add(C2, smooth(lp) * (lp < 1.0), prm)
+    return P2.astype(np.float32), C2, A * (lp < 0.999), S2, Q
+
+
 STATIC = {
     "RIPPLE": ("Ripple", "Ringar rinner ut från mitten", s_ripple),
     "TURBULENCE": ("Turbulence", "Hela scenen darrar som värmedis", s_turbulence),
@@ -326,6 +488,13 @@ STATIC = {
     "FLOAT": ("Dust motes", "Varje splat svävar för sig", s_float),
     "NEON": ("Neon", "Neonfärger som sveper, med ett glödande band", s_neon),
     "HOLOGRAM": ("Hologram", "Blått hologram med scanlines och flimmer", s_hologram),
+    "HEIGHT": ("Height colours", "Färg efter höjd (eller vald riktning), som en punktmolnsvisare", s_height),
+    "DEPTH": ("Distance colours", "Färgringar efter avstånd från mitten, kan vandra", s_depth),
+    "NORMALS": ("Normals", "Färg efter vilket håll varje splat vetter åt", s_normals),
+    "CLIP": ("Clip box", "Klipp med en låda du flyttar och skalar, med glödande snitt", s_clip),
+    "GRADE": ("Colour grade", "Exponering, kontrast, nyans och mättnad", s_grade),
+    "SIMPLIFY": ("Simplify", "Färre men större splats för snabbt arbete", s_simplify),
+    "CLEANUP": ("Remove floaters", "Tar bort lösa fläckar, jättesplats och nästan osynliga", s_cleanup),
 }
 REVEAL = {
     "RADIAL": ("Radial sweep", "En sfär växer ut från mitten", r_radial),
@@ -338,6 +507,8 @@ REVEAL = {
     "VORTEX": ("Vortex", "Virvlar in runt en axel", r_vortex),
     "PLASMA": ("Plasma burn", "Glödhet front som svalnar", r_plasma),
     "BLOCKS": ("Digital blocks", "Block för block med glitch", r_blocks),
+    "GROW": ("Grow (ragged front)", "Växer fram bakom en ojämn glödkant, strålformad eller längs en riktning", r_grow),
+    "ATTRACT": ("Attract to target", "Varje splat sugs in i ett mål, en efter en, med nyansskifte", r_attract),
 }
 
 
