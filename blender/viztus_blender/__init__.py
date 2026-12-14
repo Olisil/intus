@@ -15,7 +15,7 @@ import numpy as np
 from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 from bpy.types import AddonPreferences, Operator, Panel, PropertyGroup, UIList
 
-from . import hdri, sog
+from . import sog
 
 DEFAULT_API = "https://cloud.viztus.com/app/api/addon"
 STUDIO_URL = "https://probe.nassau.se/app/studio/blender"
@@ -294,7 +294,6 @@ def import_tour(context, tour_id, info, folder):
             e = put("360 · %s" % (s.get("name") or s.get("label") or i + 1), p, "SPHERE", 0.2)
             if s.get("file"):
                 e["viztus_file"] = s["file"]
-                e["viztus_eye"] = float(s["pos"][1] - floor) if floor is not None else 1.6
                 e["viztus_base"] = info.get("base", "")
     sp = tj.get("spawn") or {}
     if sp.get("position"):
@@ -596,35 +595,6 @@ class VZ_OT_hdri(Operator):
         return {"FINISHED"}
 
 
-class VZ_OT_outdoor(Operator):
-    bl_idname = "viztus.make_outdoor_hdri"
-    bl_label = "Make outdoor HDRI"
-    bl_description = ("Read the light from outside the house: the windows are found from the splat, cut out of the 360 "
-                      "pictures of the selected spots (select several), and the rest of the sky is filled in. "
-                      "An estimate: the level and the sun are yours to adjust")
-
-    def execute(self, context):
-        wm = context.window_manager
-        spots = [o for o in context.selected_objects if o.get("viztus_file")] or ([find_spot(context)] if find_spot(context) else [])
-        if not spots:
-            self.report({"ERROR"}, L("Select one or more 360 spots first.", "Markera en eller flera 360-punkter först."))
-            return {"CANCELLED"}
-        p = {"res": int(wm.viztus_hdri_res), "boost": wm.viztus_hdri_boost, "exposure": wm.viztus_hdri_exposure,
-             "sun": wm.viztus_hdri_sun, "sun_strength": wm.viztus_hdri_sun_strength}
-        helpers = {"cache_dir": cache_dir, "download": download, "decode": decode_webp, "lut": SRGB_LUT,
-                   "world": lambda ctx, img: setattr(ctx.scene, "world", build_world(img, "Viztus outdoor HDRI"))}
-        try:
-            context.window.cursor_set("WAIT")
-            msg = hdri.run(context, spots, p, helpers)[0]
-        except Exception as e:  # noqa: BLE001 - shown to the person
-            self.report({"ERROR"}, str(e))
-            return {"CANCELLED"}
-        finally:
-            context.window.cursor_set("DEFAULT")
-        self.report({"INFO"}, L("Outdoor HDRI set as World: ", "Utomhus-HDRI satt som World: ") + msg)
-        return {"FINISHED"}
-
-
 # ---------------------------------------------------------------- panel
 class VZ_PT_main(Panel):
     bl_label = "Viztus"
@@ -702,12 +672,11 @@ class VZ_PT_main(Panel):
                 r.prop(wm, "viztus_hdri_sun", text=L("Add sun", "Lägg till sol"), toggle=True)
                 if wm.viztus_hdri_sun:
                     r.prop(wm, "viztus_hdri_sun_strength", text=L("Strength", "Styrka"))
-                hb.operator("viztus.make_outdoor_hdri", text=L("Outdoor light from windows", "Utomhusljus från fönster"), icon="LIGHT_SUN")
-                hb.operator("viztus.make_hdri", text=L("Room panorama as HDRI", "Rummets panorama som HDRI"), icon="WORLD_DATA")
-                hb.label(text=L("Select several spots by windows. An estimate.", "Markera flera punkter vid fönster. En uppskattning."))
+                hb.operator("viztus.make_hdri", text=L("Make HDRI from selected spot", "Skapa HDRI från vald punkt"), icon="WORLD_DATA")
+                hb.label(text=L("An estimate: the picture is clipped at white.", "En uppskattning: bilden är avklippt vid vitt."))
 
 
-CLASSES = (VZ_Prefs, VZ_Tour, VZ_UL_tours, VZ_OT_refresh, VZ_OT_logout, VZ_OT_get, VZ_OT_wire, VZ_OT_remove, VZ_OT_hdri, VZ_OT_outdoor, VZ_PT_main)
+CLASSES = (VZ_Prefs, VZ_Tour, VZ_UL_tours, VZ_OT_refresh, VZ_OT_logout, VZ_OT_get, VZ_OT_wire, VZ_OT_remove, VZ_OT_hdri, VZ_PT_main)
 
 
 def register():
