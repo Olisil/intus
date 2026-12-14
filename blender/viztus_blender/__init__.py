@@ -19,7 +19,7 @@ from . import sog, splatfx
 
 DEFAULT_API = "https://cloud.viztus.com/app/api/addon"
 STUDIO_URL = "https://probe.nassau.se/app/studio/blender"
-UA = "ViztusBlender/0.1 (+https://www.viztus.com)"
+UA = "ViztusBlender/0.3 (+https://www.viztus.com)"
 bl_info = {
     "name": "Viztus",
     "author": "Nassau AB",
@@ -31,6 +31,33 @@ bl_info = {
 }
 
 PKG = __package__ or "viztus_blender"
+LATEST_URL = "https://viztus.com/blender/latest.json"
+
+
+def current_version():
+    """The installed version, read from the manifest (the one place it is set)."""
+    try:
+        import tomllib
+        with open(os.path.join(os.path.dirname(__file__), "blender_manifest.toml"), "rb") as f:
+            return tuple(int(x) for x in tomllib.load(f)["version"].split("."))
+    except Exception:
+        return tuple(bl_info["version"])
+
+
+def vstr(v):
+    return ".".join(str(x) for x in v)
+
+
+def parse_version(s):
+    try:
+        return tuple(int(x) for x in str(s).split("."))
+    except Exception:
+        return None
+
+
+# state of the update check: idle / checking / ok / new / error / installed
+UPD = {"state": "idle", "version": "", "url": "", "msg": ""}
+
 KINDS = ("collision", "splat", "spots")
 
 
@@ -448,6 +475,90 @@ class VZ_OT_remove(Operator):
         return {"FINISHED"}
 
 
+# ---------------------------------------------------------------- updates of the add-on itself
+def _redraw():
+    try:
+        for w in bpy.context.window_manager.windows:
+            for a in w.screen.areas:
+                a.tag_redraw()
+    except Exception:
+        pass
+    return None
+
+
+def _check_worker():
+    try:
+        with http(LATEST_URL + "?t=%d" % int(time.time()), timeout=15) as r:
+            d = json.loads(r.read().decode("utf-8"))
+        newest = parse_version(d.get("version"))
+        if not newest or not d.get("url", "").startswith("https://viztus.com/"):
+            raise ApiError("bad answer")
+        UPD.update(state="new" if newest > current_version() else "ok", version=d["version"], url=d["url"], msg="")
+    except Exception as e:
+        UPD.update(state="error", msg=str(e))
+    bpy.app.timers.register(_redraw, first_interval=0.1)
+
+
+def check_update(force=False):
+    if UPD["state"] == "checking" or (UPD["state"] in ("new", "installed") and not force):
+        return
+    UPD["state"] = "checking"
+    threading.Thread(target=_check_worker, daemon=True).start()
+
+
+def _auto_check():
+    check_update()
+    return None
+
+
+def repo_module():
+    """The extension repository this add-on lives in (for example 'user_default'), or None for a legacy install."""
+    parts = PKG.split(".")
+    return parts[1] if len(parts) >= 3 and parts[0] == "bl_ext" else None
+
+
+def _install_step():
+    """Runs on a timer, after the button's operator has finished, because the install replaces this very code."""
+    try:
+        path = UPD["file"]
+        r = bpy.ops.extensions.package_install_files(filepath=path, repo=repo_module(), enable_on_install=True, overwrite=True)
+        UPD["state"] = "installed" if "FINISHED" in r else "error"
+        UPD["msg"] = "" if "FINISHED" in r else "Blender refused the install"
+    except Exception as e:
+        UPD.update(state="error", msg=str(e))
+    return None
+
+
+class VZ_OT_update(Operator):
+    bl_idname = "viztus.update_addon"
+    bl_label = "Update Viztus"
+    bl_description = "Download the newest version of the Viztus add-on and install it, without leaving Blender"
+
+    def execute(self, context):
+        if not repo_module():
+            bpy.ops.wm.url_open(url=UPD["url"])
+            return {"FINISHED"}
+        dest = os.path.join(tempfile.gettempdir(), os.path.basename(UPD["url"]))
+        try:
+            download(UPD["url"], dest)
+        except Exception as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        UPD["file"] = dest
+        UPD["state"] = "installing"
+        bpy.app.timers.register(_install_step, first_interval=0.2)
+        return {"FINISHED"}
+
+
+class VZ_OT_check_update(Operator):
+    bl_idname = "viztus.check_update"
+    bl_label = "Check for updates"
+
+    def execute(self, context):
+        check_update(force=True)
+        return {"FINISHED"}
+
+
 # ---------------------------------------------------------------- panel
 class VZ_PT_root(Panel):
     bl_label = "Viztus"
@@ -456,8 +567,25 @@ class VZ_PT_root(Panel):
     bl_region_type = "UI"
     bl_category = "Viztus"
 
+    def draw_header(self, context):
+        self.layout.label(text="v" + vstr(current_version()))
+
     def draw(self, context):
-        pass
+        lay = self.layout
+        st = UPD["state"]
+        if st == "new":
+            box = lay.box()
+            box.label(text=L("A new version is out: ", "Ny version finns: ") + UPD["version"], icon="ERROR")
+            box.operator("viztus.update_addon", text=L("Update to ", "Uppdatera till ") + UPD["version"], icon="IMPORT")
+        elif st == "installing":
+            lay.label(text=L("Installing…", "Installerar…"), icon="TIME")
+        elif st == "installed":
+            box = lay.box()
+            box.label(text=L("Updated to ", "Uppdaterad till ") + UPD["version"], icon="CHECKMARK")
+            box.label(text=L("If the panel looks the same, restart Blender.", "Ser panelen likadan ut, starta om Blender."))
+        elif st == "error" and UPD["msg"]:
+            lay.label(text=L("Update check failed", "Uppdateringskollen misslyckades"), icon="CANCEL")
+            lay.operator("viztus.check_update", text=L("Try again", "Försök igen"), icon="FILE_REFRESH")
 
 
 class VZ_PT_main(Panel):
@@ -527,7 +655,7 @@ class VZ_PT_main(Panel):
             box.operator("viztus.remove_tour", text=L("Remove from scene", "Ta bort från scenen"), icon="TRASH").tour_id = it.tour_id
 
 
-CLASSES = (VZ_Prefs, VZ_Tour, VZ_UL_tours, VZ_OT_refresh, VZ_OT_logout, VZ_OT_get, VZ_OT_wire, VZ_OT_remove, VZ_PT_root, VZ_PT_main)
+CLASSES = (VZ_Prefs, VZ_Tour, VZ_UL_tours, VZ_OT_refresh, VZ_OT_logout, VZ_OT_get, VZ_OT_wire, VZ_OT_remove, VZ_OT_update, VZ_OT_check_update, VZ_PT_root, VZ_PT_main)
 
 
 def register():
@@ -539,9 +667,12 @@ def register():
     wm.viztus_user = StringProperty()
     wm.viztus_loaded = BoolProperty(default=False)
     splatfx.register()
+    bpy.app.timers.register(_auto_check, first_interval=2.0)
 
 
 def unregister():
+    if bpy.app.timers.is_registered(_auto_check):
+        bpy.app.timers.unregister(_auto_check)
     splatfx.unregister()
     wm = bpy.types.WindowManager
     for a in ("viztus_tours", "viztus_index", "viztus_user", "viztus_loaded"):
