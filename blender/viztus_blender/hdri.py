@@ -10,15 +10,15 @@ import numpy as np
 LUM = np.array([0.2126, 0.7152, 0.0722], np.float32)
 
 
-def window_cells(points, eye, shape, min_count=2, grow=1, near=1.5, far=60.0):
-    """Which cells of an (h, w) picture look out of a window: those with points of the outside world in them.
-    points: (n, 3) points outside the house, Blender space. eye: where the camera stood. Counted on a coarse grid."""
+def window_cells(points, eye, shape, min_count=20, grow=0, near=1.5, far=60.0):
+    """Which cells of an (h, w) picture look out of a window: those where the splat has many points of the outside
+    world. points: (n, 3) outside the house, Blender space. eye: where the camera stood. Counted in 5 degree cells."""
     h, w = shape
-    ch, cw = max(8, h // 8), max(16, w // 8)
+    ch, cw = 36, 72
     d = points - np.asarray(eye, np.float32)
     r = np.linalg.norm(d, axis=1)
     ok = (r > near) & (r < far)
-    d, r = d[ok] / r[ok, None], r[ok]
+    d = d[ok] / r[ok, None]
     az = np.arctan2(d[:, 0], d[:, 1]) % (2 * np.pi)              # 0 = +Y, toward +X
     el = np.arcsin(np.clip(d[:, 2], -1, 1))
     j = np.clip(((0.5 - el / np.pi) * ch).astype(int), 0, ch - 1)
@@ -26,14 +26,13 @@ def window_cells(points, eye, shape, min_count=2, grow=1, near=1.5, far=60.0):
     cnt = np.zeros((ch, cw), np.int32)
     np.add.at(cnt, (j, i), 1)
     m = cnt >= min_count
-    for _ in range(grow):                                        # a window is more than the points that happen to be there
+    for _ in range(grow):
         g = m.copy()
         for dy in (-1, 0, 1):
             for dx in (-1, 0, 1):
                 g |= np.roll(np.roll(m, dy, 0), dx, 1)
         m = g
-    return np.repeat(np.repeat(m, h // ch, axis=0), w // cw, axis=1)[:h, :w] if (h % ch == 0 and w % cw == 0) else \
-        np.kron(m, np.ones((-(-h // ch), -(-w // cw)), bool))[:h, :w]
+    return m[(np.arange(h) * ch // h)[:, None], (np.arange(w) * cw // w)[None, :]]
 
 
 def push_pull(img, wgt):
@@ -111,7 +110,7 @@ def to_blender_layout(img):
 
 # ---------------------------------------------------------------- the part that talks to Blender
 def scene_points(tid):
-    """The splat's points that lie outside the house (the collision model's box, plus a little), Blender world space."""
+    """The splat's points that lie beside the house (outside the collision model's footprint, plus a little), Blender world space."""
     import bpy
     coll = {c["viztus_kind"]: c for c in bpy.data.collections if c.get("viztus_id") == tid and c.get("viztus_kind")}
     spl = [o for o in (coll.get("splat").objects if coll.get("splat") else []) if o.type == "POINTCLOUD"]
@@ -130,7 +129,7 @@ def scene_points(tid):
         lo, hi = V.min(0), V.max(0)
     else:
         lo, hi = np.percentile(P, 5, axis=0), np.percentile(P, 95, axis=0)
-    out = ((P < lo - 0.3) | (P > hi + 0.3)).any(axis=1)
+    out = ((P[:, :2] < lo[:2] - 0.3) | (P[:, :2] > hi[:2] + 0.3)).any(axis=1)   # beside the house; floaters above and below do not count
     return P[out], len(P)
 
 
