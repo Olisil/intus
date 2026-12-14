@@ -1,0 +1,14 @@
+schema_version = "1.0.0"
+id = "viztus_blender"
+version = "0.1.0"
+name = "Viztus"
+tagline = "Bring your Viztus tours into Blender"
+maintainer = "Nassau AB <hello@nassau.se>"
+type = "add-on"
+website = "https://www.viztus.com"
+blender_version_min = "5.3.0"
+license = ["SPDX:GPL-3.0-or-later"]
+
+[permissions]
+network = "Fetch your tours from Viztus"
+files = "Save downloaded tours on disk"
