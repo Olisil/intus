@@ -15,7 +15,7 @@ import numpy as np
 from bpy.props import BoolProperty, CollectionProperty, IntProperty, StringProperty
 from bpy.types import AddonPreferences, Operator, Panel, PropertyGroup, UIList
 
-from . import sog
+from . import sog, splatfx
 
 DEFAULT_API = "https://cloud.viztus.com/app/api/addon"
 STUDIO_URL = "https://probe.nassau.se/app/studio/blender"
@@ -23,7 +23,7 @@ UA = "ViztusBlender/0.1 (+https://www.viztus.com)"
 bl_info = {
     "name": "Viztus",
     "author": "Nassau AB",
-    "version": (0, 1, 1),
+    "version": (0, 3, 0),
     "blender": (5, 3, 0),
     "location": "3D Viewport → Sidebar (N) → Viztus",
     "description": "Bring your Viztus tours into Blender",
@@ -449,12 +449,24 @@ class VZ_OT_remove(Operator):
 
 
 # ---------------------------------------------------------------- panel
-class VZ_PT_main(Panel):
+class VZ_PT_root(Panel):
     bl_label = "Viztus"
+    bl_idname = "VZ_PT_root"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "Viztus"
+
+    def draw(self, context):
+        pass
+
+
+class VZ_PT_main(Panel):
+    bl_label = "Import from Viztus"
     bl_idname = "VZ_PT_main"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = "Viztus"
+    bl_parent_id = "VZ_PT_root"
 
     def draw(self, context):
         lay = self.layout
@@ -515,7 +527,7 @@ class VZ_PT_main(Panel):
             box.operator("viztus.remove_tour", text=L("Remove from scene", "Ta bort från scenen"), icon="TRASH").tour_id = it.tour_id
 
 
-CLASSES = (VZ_Prefs, VZ_Tour, VZ_UL_tours, VZ_OT_refresh, VZ_OT_logout, VZ_OT_get, VZ_OT_wire, VZ_OT_remove, VZ_PT_main)
+CLASSES = (VZ_Prefs, VZ_Tour, VZ_UL_tours, VZ_OT_refresh, VZ_OT_logout, VZ_OT_get, VZ_OT_wire, VZ_OT_remove, VZ_PT_root, VZ_PT_main)
 
 
 def register():
@@ -526,9 +538,11 @@ def register():
     wm.viztus_index = IntProperty(default=0)
     wm.viztus_user = StringProperty()
     wm.viztus_loaded = BoolProperty(default=False)
+    splatfx.register()
 
 
 def unregister():
+    splatfx.unregister()
     wm = bpy.types.WindowManager
     for a in ("viztus_tours", "viztus_index", "viztus_user", "viztus_loaded"):
         if hasattr(wm, a):
