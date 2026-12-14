@@ -12,7 +12,7 @@ import urllib.request
 
 import bpy
 import numpy as np
-from bpy.props import BoolProperty, CollectionProperty, IntProperty, StringProperty
+from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 from bpy.types import AddonPreferences, Operator, Panel, PropertyGroup, UIList
 
 from . import sog
@@ -23,7 +23,7 @@ UA = "ViztusBlender/0.1 (+https://www.viztus.com)"
 bl_info = {
     "name": "Viztus",
     "author": "Nassau AB",
-    "version": (0, 1, 1),
+    "version": (0, 2, 0),
     "blender": (5, 3, 0),
     "location": "3D Viewport → Sidebar (N) → Viztus",
     "description": "Bring your Viztus tours into Blender",
@@ -161,8 +161,8 @@ class VZ_UL_tours(UIList):
 
 
 # ---------------------------------------------------------------- reading images through Blender
-def decode_webp(data):
-    fd, path = tempfile.mkstemp(suffix=".webp")
+def decode_webp(data, suffix=".webp"):
+    fd, path = tempfile.mkstemp(suffix=suffix)
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
@@ -294,6 +294,7 @@ def import_tour(context, tour_id, info, folder):
             e = put("360 · %s" % (s.get("name") or s.get("label") or i + 1), p, "SPHERE", 0.2)
             if s.get("file"):
                 e["viztus_file"] = s["file"]
+                e["viztus_base"] = info.get("base", "")
     sp = tj.get("spawn") or {}
     if sp.get("position"):
         put(L("Start", "Start"), sp["position"], "ARROWS", 0.4)
@@ -448,6 +449,152 @@ class VZ_OT_remove(Operator):
         return {"FINISHED"}
 
 
+# ---------------------------------------------------------------- HDRI from a 360 spot
+def srgb_to_linear(c):
+    return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+
+
+SRGB_LUT = srgb_to_linear(np.arange(256, dtype=np.float32) / 255.0).astype(np.float32)
+
+
+def make_hdri_pixels(rgba, width, boost, exposure):
+    """rgba: uint8 (h, w, 4), the spot picture, top row first. Returns float32 (h, w, 3) linear light, top row
+    first, already turned so Blender's own equirectangular lookup lands on the right direction."""
+    a = rgba[..., 3].astype(np.float32) / 255.0
+    lin = SRGB_LUT[rgba[..., :3]]
+    # the person holding the camera is transparent: fill each such pixel with the average of its row
+    hole = a < 0.5
+    if hole.any():
+        ok = (~hole)[..., None]
+        cnt = ok.sum(axis=1)
+        mean_row = (lin * ok).sum(axis=1) / np.maximum(cnt, 1)
+        all_mean = (lin * ok).sum(axis=(0, 1)) / max(1, ok.sum())
+        mean_row = np.where(cnt > 0, mean_row, all_mean)
+        lin = np.where(hole[..., None], mean_row[:, None, :], lin)
+    # smaller: average in blocks (in linear light)
+    h, w = lin.shape[:2]
+    f = max(1, -(-w // int(width)))                # whole blocks, so the result is at most `width` wide
+    if f > 1:
+        lin = lin[: h // f * f, : w // f * f].reshape(h // f, f, w // f, f, 3).mean(axis=(1, 3))
+    # the picture is clipped at white; lift the bright end so windows and lamps get values above 1
+    lum = lin @ np.array([0.2126, 0.7152, 0.0722], np.float32)
+    b = float(np.clip(boost, 0.0, 0.99))
+    gain = 1.0 / np.maximum(1.0 - b * np.minimum(lum, 1.0), 1e-3)
+    lin = lin * gain[..., None] * (2.0 ** exposure)
+    # picture column 0 is straight ahead (+Y in Blender, turning toward +X); Blender's lookup (Cycles: u = 0.5 - atan2(y, x) / 2pi)
+    # has +Y at 0.25 and +X at 0.5, turning the same way
+    lin = np.roll(lin, int(round(lin.shape[1] * 0.25)), axis=1)
+    return np.ascontiguousarray(lin.astype(np.float32))
+
+
+def brightest_direction(lin):
+    """Unit direction (Blender space) of the brightest patch above the horizon, or None.
+    lin: the (h, w, 3) array from make_hdri_pixels (already in Blender's lookup layout)."""
+    h, w = lin.shape[:2]
+    lum = lin @ np.array([0.2126, 0.7152, 0.0722], np.float32)
+    el = (0.5 - (np.arange(h) + 0.5) / h) * np.pi
+    phi = (0.5 - (np.arange(w) + 0.5) / w) * 2 * np.pi          # Cycles: u = 0.5 - atan2(y, x) / 2pi
+    EL, PHI = np.meshgrid(el, phi, indexing="ij")
+    dx, dy, dz = np.cos(EL) * np.cos(PHI), np.cos(EL) * np.sin(PHI), np.sin(EL)
+    up = EL > np.radians(3.0)
+    if not up.any():
+        return None
+    mask = up & (lum >= 0.5 * lum[up].max())
+    wgt = lum * np.cos(EL) * mask
+    v = np.array([(dx * wgt).sum(), (dy * wgt).sum(), (dz * wgt).sum()])
+    n = np.linalg.norm(v)
+    return None if n < 1e-6 else v / n
+
+
+def find_spot(context, tour_id=None):
+    o = context.active_object
+    if o and o.get("viztus_file"):
+        return o
+    for ob in context.scene.objects:
+        if ob.get("viztus_file") and (not tour_id or ob.get("viztus_id") == tour_id):
+            return ob
+    return None
+
+
+def build_world(img, name):
+    w = bpy.data.worlds.get(name) or bpy.data.worlds.new(name)
+    w.use_nodes = True
+    nt = w.node_tree
+    nt.nodes.clear()
+    tex = nt.nodes.new("ShaderNodeTexEnvironment")
+    tex.image = img
+    tex.location = (-300, 0)
+    bg = nt.nodes.new("ShaderNodeBackground")
+    out = nt.nodes.new("ShaderNodeOutputWorld")
+    out.location = (200, 0)
+    nt.links.new(tex.outputs["Color"], bg.inputs["Color"])
+    nt.links.new(bg.outputs["Background"], out.inputs["Surface"])
+    return w
+
+
+class VZ_OT_hdri(Operator):
+    bl_idname = "viztus.make_hdri"
+    bl_label = "Make HDRI"
+    bl_description = ("Turn the 360 picture of the selected spot into an environment (HDRI) for the World, so the scene "
+                      "is lit the way the room was lit. The bright end is lifted: an estimate, not a measurement")
+
+    def execute(self, context):
+        from mathutils import Vector
+        wm = context.window_manager
+        spot = find_spot(context)
+        if not spot:
+            self.report({"ERROR"}, L("No 360 spot in the scene. Import a tour first.", "Ingen 360-punkt i scenen. Importera en visning först."))
+            return {"CANCELLED"}
+        tid, fname, base = spot.get("viztus_id"), spot["viztus_file"], spot.get("viztus_base", "")
+        local = os.path.join(cache_dir(), tid, fname.replace("/", os.sep))
+        try:
+            if not os.path.exists(local):
+                if not base:
+                    raise ApiError(L("Download the tour again first.", "Hämta visningen igen först."))
+                os.makedirs(os.path.dirname(local), exist_ok=True)
+                download(base + fname, local)
+            with open(local, "rb") as f:
+                rgba = decode_webp(f.read(), os.path.splitext(fname)[1] or ".webp")
+            lin = make_hdri_pixels(rgba, int(wm.viztus_hdri_res), wm.viztus_hdri_boost, wm.viztus_hdri_exposure)
+        except Exception as e:  # noqa: BLE001 - shown to the person
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        h, w = lin.shape[:2]
+        name = "Viztus HDRI · %s" % spot.name.replace("360 · ", "")
+        old = bpy.data.images.get(name)
+        if old:
+            bpy.data.images.remove(old)
+        img = bpy.data.images.new(name, w, h, alpha=False, float_buffer=True)
+        try:
+            img.colorspace_settings.name = "Linear Rec.709"
+        except TypeError:
+            img.colorspace_settings.name = "Linear"
+        out = np.empty((h, w, 4), np.float32)
+        out[..., :3] = lin[::-1]                        # Blender has the bottom row first
+        out[..., 3] = 1.0
+        img.pixels.foreach_set(out.ravel())
+        img.pack()
+        context.scene.world = build_world(img, "Viztus HDRI")
+        msg = L("HDRI set as World: ", "HDRI satt som World: ") + "%d×%d" % (w, h)
+        if wm.viztus_hdri_sun:
+            d = brightest_direction(lin)
+            if d is not None:
+                sun = bpy.data.objects.get("Viztus sun")
+                if not sun:
+                    sun = bpy.data.objects.new("Viztus sun", bpy.data.lights.new("Viztus sun", "SUN"))
+                    context.scene.collection.objects.link(sun)
+                sun.data.energy = wm.viztus_hdri_sun_strength
+                sun.data.angle = np.radians(1.0)
+                sun.location = spot.location
+                # the lamp's own -Z is the way its light travels: from the bright patch toward the spot
+                sun.rotation_euler = Vector((-d[0], -d[1], -d[2])).to_track_quat("-Z", "Y").to_euler()
+                msg += " · " + L("sun added", "sol tillagd")
+            else:
+                msg += " · " + L("no bright patch for a sun", "ingen ljus fläck för en sol")
+        self.report({"INFO"}, msg)
+        return {"FINISHED"}
+
+
 # ---------------------------------------------------------------- panel
 class VZ_PT_main(Panel):
     bl_label = "Viztus"
@@ -513,9 +660,23 @@ class VZ_PT_main(Panel):
                 wire = all(o.display_type == "WIRE" for o in cc.objects if o.type == "MESH")
                 box.operator("viztus.collision_wire", text=L("Collision as wireframe", "Kollision som trådmodell"), icon="MOD_WIREFRAME", depress=wire).tour_id = it.tour_id
             box.operator("viztus.remove_tour", text=L("Remove from scene", "Ta bort från scenen"), icon="TRASH").tour_id = it.tour_id
+            if cols.get("spots"):
+                hb = lay.box()
+                hb.label(text=L("Light (HDRI)", "Ljus (HDRI)"), icon="WORLD")
+                spot = find_spot(context, it.tour_id)
+                hb.label(text=(spot.name if spot else L("no spot", "ingen punkt")), icon="EMPTY_AXIS")
+                hb.prop(wm, "viztus_hdri_res", text=L("Size", "Storlek"))
+                hb.prop(wm, "viztus_hdri_boost", text=L("Highlights", "Högdagrar"), slider=True)
+                hb.prop(wm, "viztus_hdri_exposure", text=L("Exposure", "Exponering"))
+                r = hb.row(align=True)
+                r.prop(wm, "viztus_hdri_sun", text=L("Add sun", "Lägg till sol"), toggle=True)
+                if wm.viztus_hdri_sun:
+                    r.prop(wm, "viztus_hdri_sun_strength", text=L("Strength", "Styrka"))
+                hb.operator("viztus.make_hdri", text=L("Make HDRI from selected spot", "Skapa HDRI från vald punkt"), icon="WORLD_DATA")
+                hb.label(text=L("An estimate: the picture is clipped at white.", "En uppskattning: bilden är avklippt vid vitt."))
 
 
-CLASSES = (VZ_Prefs, VZ_Tour, VZ_UL_tours, VZ_OT_refresh, VZ_OT_logout, VZ_OT_get, VZ_OT_wire, VZ_OT_remove, VZ_PT_main)
+CLASSES = (VZ_Prefs, VZ_Tour, VZ_UL_tours, VZ_OT_refresh, VZ_OT_logout, VZ_OT_get, VZ_OT_wire, VZ_OT_remove, VZ_OT_hdri, VZ_PT_main)
 
 
 def register():
@@ -526,11 +687,17 @@ def register():
     wm.viztus_index = IntProperty(default=0)
     wm.viztus_user = StringProperty()
     wm.viztus_loaded = BoolProperty(default=False)
+    wm.viztus_hdri_res = EnumProperty(items=[("2048", "2048", ""), ("4096", "4096", ""), ("8192", "8192", "")], default="4096")
+    wm.viztus_hdri_boost = FloatProperty(default=0.9, min=0.0, max=0.99)
+    wm.viztus_hdri_exposure = FloatProperty(default=0.0, min=-4.0, max=4.0)
+    wm.viztus_hdri_sun = BoolProperty(default=False)
+    wm.viztus_hdri_sun_strength = FloatProperty(default=3.0, min=0.0, max=100.0)
 
 
 def unregister():
     wm = bpy.types.WindowManager
-    for a in ("viztus_tours", "viztus_index", "viztus_user", "viztus_loaded"):
+    for a in ("viztus_tours", "viztus_index", "viztus_user", "viztus_loaded", "viztus_hdri_res", "viztus_hdri_boost",
+              "viztus_hdri_exposure", "viztus_hdri_sun", "viztus_hdri_sun_strength"):
         if hasattr(wm, a):
             delattr(wm, a)
     for c in reversed(CLASSES):
