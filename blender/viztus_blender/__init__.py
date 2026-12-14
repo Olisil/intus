@@ -23,7 +23,7 @@ UA = "ViztusBlender/0.4 (+https://www.viztus.com)"
 bl_info = {
     "name": "Viztus",
     "author": "Nassau AB",
-    "version": (0, 4, 0),
+    "version": (0, 4, 1),
     "blender": (5, 3, 0),
     "location": "3D Viewport → Sidebar (N) → Viztus",
     "description": "Bring your Viztus tours into Blender",
@@ -508,7 +508,7 @@ def check_update(force=False):
 
 def _auto_check():
     check_update()
-    return None
+    return 1800.0            # and again every half hour, so a version released while Blender is open shows up
 
 
 def repo_module():
@@ -569,6 +569,9 @@ class VZ_PT_root(Panel):
 
     def draw_header(self, context):
         self.layout.label(text="v" + vstr(current_version()))
+
+    def draw_header_preset(self, context):
+        self.layout.operator("viztus.check_update", text="", icon="FILE_REFRESH", emboss=False)
 
     def draw(self, context):
         lay = self.layout

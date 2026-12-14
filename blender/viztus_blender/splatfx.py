@@ -187,7 +187,7 @@ class VZ_RL(PropertyGroup):
     enabled: BoolProperty(default=False)
     response: FloatProperty(name="Light response", default=1.0, min=0.0, max=1.0, subtype="FACTOR", update=_upd_rl,
                             description="0 = the captured look as it is, 1 = lit only by your lights")
-    ambient: FloatProperty(name="Ambient", default=0.3, min=0.0, max=5.0, update=_upd_rl, description="Light from everywhere, so shadows are not black")
+    ambient: FloatProperty(name="Ambient", default=0.06, min=0.0, max=5.0, update=_upd_rl, description="Light from everywhere, so shadows are not black")
     ambient_color: FloatVectorProperty(name="Ambient colour", subtype="COLOR", size=3, default=(0.8, 0.88, 1.0), min=0.0, max=1.0, update=_upd_rl)
     exposure: FloatProperty(name="Exposure", default=0.0, min=-6.0, max=6.0, update=_upd_rl, description="In stops")
     wrap: FloatProperty(name="Soft light", default=0.15, min=0.0, max=1.0, subtype="FACTOR", update=_upd_rl, description="Lets light wrap round edges, so surfaces facing away are not dead dark")
@@ -230,7 +230,7 @@ def relit_colours(o, rest):
         _rl[o.name] = c
     lights = scene_lights(bpy.context.scene)
     prm = {"ambient": np.array(l.ambient_color, np.float32) * l.ambient, "exposure": l.exposure, "wrap": l.wrap, "shadows": l.shadows,
-           "response": l.response}
+           "response": l.response, "soft": l.softness}
     ckey = repr([(L_["type"], tuple(np.round(L_.get("dir", L_.get("pos", (0, 0, 0))), 3)), tuple(np.round(L_["color"], 3)),
                   round(L_.get("cone", 0), 3)) for L_ in lights]) + repr((float(l.ambient), tuple(np.round(l.ambient_color, 3)), l.exposure, l.wrap, l.shadows, l.response))
     if c["ckey"] != ckey:
@@ -464,7 +464,7 @@ class VZ_OT_relight_add(Operator):
         ensure_rest(o)
         o.viztus_light.enabled = True
         if not scene_lights(context.scene):
-            bpy.ops.viztus.add_sun()
+            bpy.ops.viztus.add_light()
         _rl.pop(o.name, None)
         evaluate(o)
         return {"FINISHED"}
@@ -500,6 +500,25 @@ class VZ_OT_relight_remove(Operator):
             evaluate(o)
             return {"FINISHED"}
         release(o, restore=not self.bake)
+        return {"FINISHED"}
+
+
+class VZ_OT_add_light(Operator):
+    bl_idname = "viztus.add_light"
+    bl_label = "Add a lamp"
+    bl_description = "Add a lamp in the middle of the splat, high up. Move it where the light should come from"
+
+    def execute(self, context):
+        o = context.active_object
+        P = world_arrays(o, read(o.data))[0] if is_splat(o) else np.zeros((1, 3), np.float32)
+        lo, hi = np.percentile(P, 2, axis=0), np.percentile(P, 98, axis=0)
+        ext = float(np.max(hi - lo))
+        ld = bpy.data.lights.new("Viztus lamp", "POINT")
+        ld.energy = 1.5 * 4 * math.pi ** 2 * (ext / 3.0) ** 2          # about as bright as the capture, a third of the room away
+        ld.shadow_soft_size = 0.1
+        ob = bpy.data.objects.new("Viztus lamp", ld)
+        ob.location = ((lo + hi) * 0.5 + np.array([0, 0, (hi - lo)[2] * 0.25])).tolist()
+        context.collection.objects.link(ob)
         return {"FINISHED"}
 
 
@@ -625,7 +644,9 @@ class VZ_PT_relight(Panel):
         col = lay.column()
         col.prop(l, "response", slider=True)
         col.label(text=(L("%d light(s) in the scene", "%d ljus i scenen") % n) if n else L("No lights: add one", "Inga ljus: lägg till ett"), icon="LIGHT" if n else "ERROR")
-        col.operator("viztus.add_sun", icon="LIGHT_SUN")
+        r = col.row(align=True)
+        r.operator("viztus.add_light", icon="LIGHT_POINT")
+        r.operator("viztus.add_sun", icon="LIGHT_SUN")
         col.separator()
         col.prop(l, "ambient")
         col.prop(l, "ambient_color", text="")
@@ -731,7 +752,7 @@ class VZ_PT_fx(Panel):
         lay.operator("viztus.fx_remove", text=L("Remove morph (show the originals)", "Ta bort morf (visa originalen)"), icon="X")
 
 
-CLASSES = (VZ_FX, VZ_RL, VZ_OT_fx_add, VZ_OT_fx_remove, VZ_OT_relight_add, VZ_OT_relight_update, VZ_OT_relight_remove, VZ_OT_add_sun, VZ_OT_fx_animate, VZ_OT_morph, VZ_PT_fx, VZ_PT_relight)
+CLASSES = (VZ_FX, VZ_RL, VZ_OT_fx_add, VZ_OT_fx_remove, VZ_OT_relight_add, VZ_OT_relight_update, VZ_OT_relight_remove, VZ_OT_add_sun, VZ_OT_add_light, VZ_OT_fx_animate, VZ_OT_morph, VZ_PT_fx, VZ_PT_relight)
 
 
 def register():

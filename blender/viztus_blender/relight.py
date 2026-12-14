@@ -36,10 +36,16 @@ def prepare(P, A, S, Q, res=112, density=1.0, soft=1):
             t = (np.roll(t, 1, ax) + t + np.roll(t, -1, ax)) / 3.0
         tau = t
     vox, inv = np.unique(flat, return_inverse=True)
-    return {"n": n, "lo": lo.astype(np.float32), "c": c, "dims": dims, "tau": tau.ravel(), "vox": vox, "inv": inv, "N": len(P)}
+    inv = inv.astype(np.int32)
+    # what way the surface faces on average in each voxel: the mean of n x n (the sign of a normal does not matter in it).
+    # Lighting with that, not each splat's own noisy normal, is what keeps a lit floor from looking like sand.
+    cnt = np.bincount(inv, minlength=len(vox)).astype(np.float32)
+    M = np.stack([np.bincount(inv, weights=(n[:, a] * n[:, b]).astype(np.float64), minlength=len(vox)) for a, b in ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2))], 1)
+    M = (M / np.maximum(cnt, 1)[:, None]).astype(np.float32)
+    return {"n": n, "lo": lo.astype(np.float32), "c": c, "dims": dims, "tau": tau.ravel(), "vox": vox, "inv": inv, "N": len(P), "M": M, "cnt": cnt}
 
 
-def transmittance(G, light):
+def transmittance(G, light, smooth=1):
     """How much of a light reaches each splat, 0 (in shadow) to 1. Computed once per occupied voxel."""
     dims, c, lo, tau = G["dims"], G["c"], G["lo"], G["tau"]
     vox = G["vox"]
@@ -58,7 +64,7 @@ def transmittance(G, light):
     kmax = int(np.linalg.norm(dims)) + 2
     live = np.arange(len(Pc))
     for step in range(kmax):
-        t = (step + 1.5) * c
+        t = (step + 2.5) * c
         live = live[dist[live] > t]
         if not len(live):
             break
@@ -70,23 +76,44 @@ def transmittance(G, light):
             break
         q = q[ok]
         acc[live] += tau[(q[:, 0] * dims[1] + q[:, 1]) * dims[2] + q[:, 2]]
-    return np.exp(-acc)[G["inv"]].astype(np.float32)
+    Tv = np.exp(-acc).astype(np.float32)
+    # smooth over the neighbouring occupied voxels: a hard edge between two voxels shows as speckle
+    Tg = np.zeros(int(np.prod(dims)), np.float32)
+    Wg = np.zeros_like(Tg)
+    Tg[vox], Wg[vox] = Tv, 1.0
+    Tg, Wg = Tg.reshape(tuple(dims)), Wg.reshape(tuple(dims))
+    for _ in range(int(smooth)):
+        for ax in range(3):
+            Tg = (np.roll(Tg, 1, ax) + Tg + np.roll(Tg, -1, ax))
+            Wg = (np.roll(Wg, 1, ax) + Wg + np.roll(Wg, -1, ax))
+    Tv = (Tg.ravel()[vox] / np.maximum(Wg.ravel()[vox], 1e-6)).astype(np.float32)
+    return Tv[G["inv"]]
 
 
 def irradiance(G, P, light, T, wrap):
     """What one light adds to each splat: colour x how square it hits x the share that arrives."""
     n = G["n"]
+    inv, M, cnt = G["inv"], G["M"], G["cnt"]
     col = np.asarray(light["color"], np.float32)
+
+    def smooth_cos(l):
+        """sqrt of the mean of (n.l)^2 over the voxel's splats: a steady, sign-free 'how square it hits'."""
+        l = np.broadcast_to(l, (len(inv), 3))
+        q = (l[:, 0] ** 2 * M[inv, 0] + l[:, 1] ** 2 * M[inv, 1] + l[:, 2] ** 2 * M[inv, 2]
+             + 2 * l[:, 0] * l[:, 1] * M[inv, 3] + 2 * l[:, 0] * l[:, 2] * M[inv, 4] + 2 * l[:, 1] * l[:, 2] * M[inv, 5])
+        own = np.abs(np.einsum("ij,ij->i", n, l))
+        k = np.where(cnt[inv] >= 4, 0.85, 0.0).astype(np.float32)
+        return own * (1 - k) + np.sqrt(np.maximum(q, 0.0)) * k
     if light["type"] == "SUN":
         l = np.asarray(light["dir"], np.float32)[None, :]
         e = np.ones((len(P), 1), np.float32)
-        cosn = np.abs(n @ l[0])
+        cosn = smooth_cos(l[0])
     else:
         v = np.asarray(light["pos"], np.float32) - P
         r2 = np.maximum(np.einsum("ij,ij->i", v, v), 1e-4)
         l = v / np.sqrt(r2)[:, None]
         e = (1.0 / (4.0 * np.pi * np.pi * r2))[:, None]            # Blender: watts to radiance of a white diffuse surface
-        cosn = np.abs(np.einsum("ij,ij->i", n, l))
+        cosn = smooth_cos(l)
         if light["type"] == "SPOT":
             ax = np.asarray(light["axis"], np.float32)
             cs = -(l @ ax)                                         # 1 straight in the beam
@@ -110,7 +137,7 @@ def relight(P, C, A, S, Q, lights, prm, G=None, T_cache=None):
             if T_cache is not None and key in T_cache:
                 T = T_cache[key]
             else:
-                T = transmittance(G, L)
+                T = transmittance(G, L, max(1, int(prm.get("soft", 1))))
                 if T_cache is not None:
                     T_cache[key] = T
         lit += irradiance(G, P, L, T, float(prm.get("wrap", 0.15)))
