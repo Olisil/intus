@@ -33,6 +33,9 @@ def is_splat(o):
     return bool(o) and o.type == "POINTCLOUD" and "radiance:base" in o.data.attributes and "scale" in o.data.attributes
 
 
+SH_C0 = 0.28209479177387814
+
+
 def read(pc):
     n = len(pc.points)
 
@@ -41,7 +44,9 @@ def read(pc):
         pc.attributes[name].data.foreach_get(fld, a)
         return a.reshape(n, k)
     R = get("radiance:base", 4, "vector")
-    return (get("position", 3, "vector"), np.ascontiguousarray(R[:, :3]), np.ascontiguousarray(R[:, 3]),
+    # radiance:base holds the degree-0 spherical harmonic (what a .ply calls f_dc), about -1.77 .. +1.77; the colour is 0.5 + SH_C0 * that.
+    # Everything here works on the colour, so light and grading behave like colours.
+    return (get("position", 3, "vector"), np.ascontiguousarray(0.5 + SH_C0 * R[:, :3]), np.ascontiguousarray(R[:, 3]),
             get("scale", 3, "vector"), get("rotation", 4, "value"))
 
 
@@ -50,7 +55,8 @@ def write(pc, arrs):
     if len(pc.points) != len(P):
         pc.resize(len(P))
     pc.attributes["position"].data.foreach_set("vector", np.ascontiguousarray(P, np.float32).ravel())
-    pc.attributes["radiance:base"].data.foreach_set("vector", np.concatenate([C, A[:, None]], 1).astype(np.float32).ravel())
+    F = (np.maximum(C, 0.0) - 0.5) / SH_C0
+    pc.attributes["radiance:base"].data.foreach_set("vector", np.concatenate([F, A[:, None]], 1).astype(np.float32).ravel())
     pc.attributes["scale"].data.foreach_set("vector", np.ascontiguousarray(S, np.float32).ravel())
     pc.attributes["rotation"].data.foreach_set("value", np.ascontiguousarray(Q, np.float32).ravel())
     pc.update_tag()
@@ -201,8 +207,8 @@ def scene_lights(scn):
     """The lights of the scene as relight.py wants them."""
     out = []
     for ob in scn.objects:
-        if ob.type != "LIGHT" or ob.hide_render:
-            continue
+        if ob.type != "LIGHT" or ob.hide_render or ob.hide_viewport or ob.hide_get():
+            continue                      # a light you have hidden is off
         ld = ob.data
         M = np.array(ob.matrix_world, np.float32)
         z = M[:3, 2] / max(float(np.linalg.norm(M[:3, 2])), 1e-9)
@@ -518,6 +524,11 @@ class VZ_OT_add_light(Operator):
         ld.shadow_soft_size = 0.1
         ob = bpy.data.objects.new("Viztus lamp", ld)
         ob.location = ((lo + hi) * 0.5 + np.array([0, 0, (hi - lo)[2] * 0.25])).tolist()
+        rv = context.region_data
+        if rv is not None:                  # better: right in front of where you are looking now
+            inv = rv.view_matrix.inverted()
+            fwd = -inv.col[2].xyz.normalized()
+            ob.location = inv.translation + fwd * 1.5
         context.collection.objects.link(ob)
         return {"FINISHED"}
 

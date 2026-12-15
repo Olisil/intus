@@ -28,7 +28,9 @@ def prepare(P, A, S, Q, res=112, density=1.0, soft=1):
     flat = (ijk[:, 0] * dims[1] + ijk[:, 1]) * dims[2] + ijk[:, 2]
     ss = np.sort(S, axis=1)
     area = 2.0 * np.pi * ss[:, 2] * ss[:, 1]
-    tau = np.bincount(flat, weights=(np.clip(A, 0, 1) * area / (c * c)).astype(np.float64), minlength=int(np.prod(dims)))
+    # A solid splat blocks light over its footprint (at most one voxel face); faint ones (haze, floaters) count far less (A squared)
+    a = np.clip(A, 0, 1)
+    tau = np.bincount(flat, weights=(a * a * np.minimum(area, c * c) / (c * c)).astype(np.float64), minlength=int(np.prod(dims)))
     tau = (tau * float(density)).astype(np.float32).reshape(tuple(dims))
     for _ in range(int(soft)):                       # a box blur: softer, less grainy shadows
         t = tau.copy()
