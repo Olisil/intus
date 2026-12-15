@@ -54,7 +54,9 @@ static void build_table() {
     add("orient", "Orientation", 'c', 0, 0, 0, "Viztus / Y up|3DGS / Y down (COLMAP)|Z up (Blender)", "g_file");
     vec3("mrot", "Rotate", "g_file", 0, 0, 0, -360, 360); add("mscale", "Scale", 'd', 1, 0.01, 100, nullptr, "g_file"); vec3("mpos", "Move", "g_file", 0, 0, 0);
     add("ssize", "Splat size", 'd', 1, 0.2, 3, nullptr, "g_file");
-    add("g_cam", "Camera", 'g'); add("cmode", "Camera mode", 'c', 0, 0, 0, "Orbit (auto-framed)|Look at target|Free (yaw / pitch)", "g_cam");
+    add("maxsz", "Hide splats larger than (m, 0 = off)", 'd', 0.1, 0, 2, nullptr, "g_file");
+    add("minop", "Hide splats below opacity", 'd', 0.25, 0, 1, nullptr, "g_file");
+    add("g_cam", "Camera", 'g'); add("cmode", "Camera mode", 'c', 3, 0, 0, "Orbit (auto-framed)|Look at target|Free (yaw / pitch)|Inside (auto, yaw / pitch)", "g_cam");
     add("az", "Orbit: turn (deg)", 'd', 30, -720, 720, nullptr, "g_cam"); add("el", "Orbit: height angle (deg)", 'd', 15, -89, 89, nullptr, "g_cam");
     add("dist", "Orbit: distance (1 = scene radius)", 'd', 0.6, 0.02, 3, nullptr, "g_cam"); vec3("oofs", "Orbit: move centre", "g_cam", 0, 0, 0, -50, 50);
     vec3("cpos", "Look at: position", "g_cam", 0, 1.5, 5); vec3("ctgt", "Look at: target", "g_cam", 0, 1, 0);
@@ -140,7 +142,7 @@ struct Inst {
     OfxImageEffectHandle effect = nullptr;
     std::map<std::string, OfxParamHandle> h;
     std::mutex mu;
-    std::shared_ptr<Shared> file; std::string worldKey; Splat world; float ctr[3] = {0, 1, 0}; float rad = 5;
+    std::shared_ptr<Shared> file; std::string worldKey; Splat world; bool haveEye = false; float eye[3] = {0, 1.6f, 0}; float ctr[3] = {0, 1, 0}; float rad = 5;
     RelightCache* rc = relight_new(); std::string litKey; Splat lit; bool litOK = false;
     ~Inst() { relight_free(rc); }
 };
@@ -201,9 +203,12 @@ static OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs
         auto file = load_file(path); I->file = file;
         if (!file->err.empty() || !file->rest.n) { img.assign((size_t)W * H * 4, 0.f); if (!file->err.empty()) logf_("render: %s", file->err.c_str()); }
         else {
+            float maxsz = (float)getD(I, "maxsz", t), minop = (float)getD(I, "minop", t);
             Model m; m.orient = getI(I, "orient", t); getV3(I, "mrot", t, m.rot); m.scale = (float)getD(I, "mscale", t); getV3(I, "mpos", t, m.pos);
-            char wk[300]; snprintf(wk, sizeof wk, "%p|%d|%.3f,%.3f,%.3f|%.4f|%.3f,%.3f,%.3f", (void*)file.get(), m.orient, m.rot[0], m.rot[1], m.rot[2], m.scale, m.pos[0], m.pos[1], m.pos[2]);
+            char wk[300]; snprintf(wk, sizeof wk, "%p|%d|%.3f,%.3f,%.3f|%.4f|%.3f,%.3f,%.3f|%.3f|%.3f", (void*)file.get(), m.orient, m.rot[0], m.rot[1], m.rot[2], m.scale, m.pos[0], m.pos[1], m.pos[2], maxsz, minop);
             if (I->worldKey != wk) { I->world = to_world(file->rest, m); I->worldKey = wk;
+                { std::vector<uint8_t> kp(I->world.n); float lim = maxsz > 0 ? maxsz * m.scale : 1e9f; for (size_t i = 0; i < I->world.n; i++) { float mx = std::max(I->world.S[3 * i], std::max(I->world.S[3 * i + 1], I->world.S[3 * i + 2])); kp[i] = (mx <= lim && I->world.A[i] >= minop) ? 1 : 0; } I->world.keep(kp); }
+                I->haveEye = find_eye(I->world, I->eye);
                 { size_t st = std::max<size_t>(1, I->world.n / 100000); for (int k = 0; k < 3; k++) { std::vector<float> v; for (size_t i = 0; i < I->world.n; i += st) v.push_back(I->world.P[3 * i + k]);
                     std::sort(v.begin(), v.end()); float lo = v[v.size() / 20], hi = v[v.size() - 1 - v.size() / 20]; I->ctr[k] = 0.5f * (lo + hi); I->rad = k == 0 ? 0 : I->rad; I->rad = std::max(I->rad, 0.5f * (hi - lo)); } I->rad = std::max(I->rad, 0.5f); } I->litOK = false; relight_invalidate_geometry(I->rc); }
             // --- relight (rest state, cached)
@@ -243,10 +248,11 @@ static OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs
                 tmp = *base; apply_effect(tmp, fp); use = &tmp;
             }
             // --- camera and draw
-            Camera cam; int cm = getI(I, "cmode", t); cam.look_at = cm != 2; getV3(I, "cpos", t, cam.pos); getV3(I, "ctgt", t, cam.target);
+            Camera cam; int cm = getI(I, "cmode", t); cam.look_at = cm < 2; getV3(I, "cpos", t, cam.pos); getV3(I, "ctgt", t, cam.target);
             if (cm == 0) { float of[3]; getV3(I, "oofs", t, of); float az = (float)getD(I, "az", t) * 3.14159265f / 180.f, el = (float)getD(I, "el", t) * 3.14159265f / 180.f, d = (float)getD(I, "dist", t) * I->rad;
                 for (int k = 0; k < 3; k++) cam.target[k] = I->ctr[k] + of[k];
                 cam.pos[0] = cam.target[0] + std::sin(az) * std::cos(el) * d; cam.pos[1] = cam.target[1] + std::sin(el) * d; cam.pos[2] = cam.target[2] + std::cos(az) * std::cos(el) * d; }
+            if (cm == 3) { for (int k = 0; k < 3; k++) cam.pos[k] = I->eye[k]; }
             cam.yaw = (float)getD(I, "yaw", t); cam.pitch = (float)getD(I, "pitch", t); cam.roll = (float)getD(I, "roll", t); cam.fov = (float)getD(I, "fov", t);
             render(*use, cam, W, H, (float)getD(I, "ssize", t), img);
         }
@@ -321,7 +327,7 @@ static OfxStatus pluginMain(const char* action, const void* handle, OfxPropertyS
     return kOfxStatReplyDefault;
 }
 static void setHost(OfxHost* h) { gHost = h; }
-static OfxPlugin plugin = {kOfxImageEffectPluginApi, 1, "com.nassau.viztus.splats", 1, 1, setHost, pluginMain};
+static OfxPlugin plugin = {kOfxImageEffectPluginApi, 1, "com.nassau.viztus.splats", 1, 2, setHost, pluginMain};
 extern "C" {
 #if defined(_WIN32)
 __declspec(dllexport)

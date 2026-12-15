@@ -72,6 +72,8 @@ void relight_apply(RelightCache*, Splat& s, const std::vector<Light>& lights, co
 // ---- rendering
 struct Camera { float pos[3] = {0, 1.5f, 5}; float target[3] = {0, 1, 0}; float roll = 0; float fov = 60; /*horizontal, degrees*/
                 bool look_at = true; float yaw = 0, pitch = 0; };
+// A good place to stand inside the scene (world space, Y up): a floor, eye height above it, walls around. Returns false if none found.
+bool find_eye(const Splat& s, float eye[3]);
 // RGBA float out (premultiplied), width*height*4
 void render(const Splat& s, const Camera& cam, int w, int h, float splat_scale, std::vector<float>& out);
 
