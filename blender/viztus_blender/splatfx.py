@@ -202,6 +202,9 @@ class VZ_RL(PropertyGroup):
     shadows: BoolProperty(name="Shadows", default=True, update=_upd_rl)
     density: FloatProperty(name="Shadow density", default=1.0, min=0.0, max=8.0, update=_upd_rl, description="How strongly splats block light. Lower it if dense scans get dark patches")
     softness: IntProperty(name="Softness", default=1, min=0, max=4, update=_upd_rl, description="Blurs the shadows. Raise it if lit splats look grainy")
+    fine: FloatProperty(name="Detail near lights", default=4.0, min=0.0, max=20.0, precision=1, update=_upd_rl,
+                        description="Cell size in cm of the fine shadow grid round each lamp. Smaller = more detailed shadows and shading, slower. 0 = off")
+    reach: FloatProperty(name="Detail reach", default=3.0, min=0.5, max=10.0, unit="LENGTH", update=_upd_rl, description="How far from a lamp the fine detail reaches")
     quality: EnumProperty(name="Quality", items=[("LOW", "Low", "Fast"), ("MEDIUM", "Medium", ""), ("HIGH", "High", "Finer shadows, slower")], default="MEDIUM", update=_upd_rl)
 
 
@@ -226,7 +229,7 @@ def scene_lights(scn):
 
 def _ckey(l, lights):
     return repr([(L_["type"], tuple(np.round(L_.get("dir", L_.get("pos", (0, 0, 0))), 3)), tuple(np.round(L_["color"], 3)),
-                  round(L_.get("cone", 0), 3)) for L_ in lights]) + repr((float(l.ambient), tuple(np.round(l.ambient_color, 3)), l.exposure, l.wrap, l.shadows, l.response))
+                  round(L_.get("cone", 0), 3)) for L_ in lights]) + repr((float(l.ambient), tuple(np.round(l.ambient_color, 3)), l.exposure, l.wrap, l.shadows, l.response, round(l.fine, 2), round(l.reach, 2), round(l.density, 3), l.softness))
 
 
 def _rl_dirty(o):
@@ -305,7 +308,8 @@ def relit_colours(o, rest):
         _rl[o.name] = c
     lights = scene_lights(bpy.context.scene)
     prm = {"ambient": np.array(l.ambient_color, np.float32) * l.ambient, "exposure": l.exposure, "wrap": l.wrap, "shadows": l.shadows,
-           "response": l.response, "soft": l.softness}
+           "response": l.response, "soft": l.softness, "density": l.density,
+           "fine": l.fine / 100.0, "reach": l.reach}
     ckey = _ckey(l, lights)
     if c["ckey"] != ckey:
         if len(c["T"]) > 24:
@@ -736,6 +740,9 @@ class VZ_PT_relight(Panel):
             col.prop(l, "density")
             col.prop(l, "softness")
             col.prop(l, "quality")
+            col.prop(l, "fine")
+            if l.fine > 0:
+                col.prop(l, "reach")
         col.prop(l, "live", toggle=True)
         if _live_msg.pop(o.name, False):
             col.label(text=L("Too heavy to follow live: use Update.", "För tungt för live: använd Update."), icon="ERROR")

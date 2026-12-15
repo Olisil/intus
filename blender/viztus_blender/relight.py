@@ -16,13 +16,17 @@ import numpy as np
 from . import fx
 
 
-def prepare(P, A, S, Q, res=112, density=1.0, soft=1):
+def prepare(P, A, S, Q, res=112, density=1.0, soft=1, cell=None, box=None):
     """The geometry of a splat that does not change when lights do: normals, and the grid of what absorbs light."""
     n = fx.normals(S, Q)
-    lo, hi = np.percentile(P, 0.2, axis=0), np.percentile(P, 99.8, axis=0)
-    pad = (hi - lo) * 0.01 + 1e-3
-    lo, hi = lo - pad, hi + pad
-    c = float(np.max(hi - lo)) / max(int(res), 8)
+    if box is not None:                              # a fine grid round one light: exactly this box, this cell size
+        lo, hi = np.asarray(box[0], np.float32), np.asarray(box[1], np.float32)
+        c = float(cell)
+    else:
+        lo, hi = np.percentile(P, 0.2, axis=0), np.percentile(P, 99.8, axis=0)
+        pad = (hi - lo) * 0.01 + 1e-3
+        lo, hi = lo - pad, hi + pad
+        c = float(np.max(hi - lo)) / max(int(res), 8)
     dims = np.ceil((hi - lo) / c).astype(np.int64) + 1
     ijk = np.clip(np.floor((P - lo) / c).astype(np.int64), 0, dims - 1)
     flat = (ijk[:, 0] * dims[1] + ijk[:, 1]) * dims[2] + ijk[:, 2]
@@ -127,6 +131,32 @@ def irradiance(G, P, light, T, wrap):
     return w[:, None] * col[None, :]
 
 
+def _detail(e, P, A, S, Q, L, prm, fine, reach, T_cache):
+    """Near a lamp the coarse grid is too blunt: redo that light in a fine grid (cell = `fine` metres) of the splats within `reach`,
+    and fade back to the coarse result at the edge of that ball."""
+    pos = np.asarray(L["pos"], np.float32)
+    d = np.linalg.norm(P - pos, axis=1)
+    m = np.nonzero(d < reach)[0]
+    if len(m) < 50:
+        return e
+    key = ("fine", tuple(np.round(pos, 3)), round(fine, 4), round(reach, 3))
+    hit = T_cache.get(key) if T_cache is not None else None
+    if hit is None:
+        box = (pos - reach - fine, pos + reach + fine)
+        G2 = prepare(P[m], A[m], S[m], Q[m], cell=fine, box=box, density=prm.get("density", 1.0), soft=prm.get("soft", 1))
+        T2 = transmittance(G2, L, 1) if prm.get("shadows", True) else None
+        hit = (m, G2, T2)
+        if T_cache is not None:
+            T_cache[key] = hit
+    m, G2, T2 = hit
+    e2 = irradiance(G2, P[m], L, T2, float(prm.get("wrap", 0.15)))
+    w = np.clip((reach - d[m]) / (0.3 * reach), 0.0, 1.0)
+    w = (w * w * (3 - 2 * w))[:, None].astype(np.float32)
+    e = e.copy()
+    e[m] = e[m] * (1 - w) + e2 * w
+    return e
+
+
 def relight(P, C, A, S, Q, lights, prm, G=None, T_cache=None):
     """Returns the new colours (n, 3). P, S, Q are in world space. G is `prepare(...)`; T_cache {light key: transmittance} is filled in."""
     if G is None:
@@ -142,7 +172,11 @@ def relight(P, C, A, S, Q, lights, prm, G=None, T_cache=None):
                 T = transmittance(G, L, max(1, int(prm.get("soft", 1))))
                 if T_cache is not None:
                     T_cache[key] = T
-        lit += irradiance(G, P, L, T, float(prm.get("wrap", 0.15)))
+        e = irradiance(G, P, L, T, float(prm.get("wrap", 0.15)))
+        fine, reach = float(prm.get("fine", 0.0)), float(prm.get("reach", 3.0))
+        if fine > 0 and L["type"] != "SUN":
+            e = _detail(e, P, A, S, Q, L, prm, fine, reach, T_cache)
+        lit += e
     lit *= np.float32(2.0 ** float(prm.get("exposure", 0.0)))
     k = float(np.clip(prm.get("response", 1.0), 0.0, 1.0))
     return (C * (1.0 - k) + C * lit * k).astype(np.float32)
