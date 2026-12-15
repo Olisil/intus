@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -38,7 +39,7 @@ struct PD { const char* name; const char* label; char type; double def, mn, mx; 
 #define NL(n) 
 static std::vector<PD> g_pd;
 static void add(const char* name, const char* label, char type, double def = 0, double mn = 0, double mx = 1, const char* opts = nullptr, const char* group = nullptr, bool hard = false) { g_pd.push_back({name, label, type, def, mn, mx, opts, group, hard}); }
-static std::vector<std::string> g_keep;      // names built at runtime
+static std::deque<std::string> g_keep;      // names built at runtime
 static const char* keep(const std::string& s) { g_keep.push_back(s); return g_keep.back().c_str(); }
 static std::string join(const char* const* names, int n) { std::string s; for (int i = 0; i < n; i++) { if (i) s += "|"; s += names[i]; } return s; }
 
@@ -53,9 +54,11 @@ static void build_table() {
     add("orient", "Orientation", 'c', 0, 0, 0, "Viztus / Y up|3DGS / Y down (COLMAP)|Z up (Blender)", "g_file");
     vec3("mrot", "Rotate", "g_file", 0, 0, 0, -360, 360); add("mscale", "Scale", 'd', 1, 0.01, 100, nullptr, "g_file"); vec3("mpos", "Move", "g_file", 0, 0, 0);
     add("ssize", "Splat size", 'd', 1, 0.2, 3, nullptr, "g_file");
-    add("g_cam", "Camera", 'g'); add("cmode", "Aim", 'c', 0, 0, 0, "Look at target|Free (yaw / pitch)", "g_cam");
-    vec3("cpos", "Position", "g_cam", 0, 1.5, 5); vec3("ctgt", "Target", "g_cam", 0, 1, 0);
-    add("yaw", "Yaw", 'd', 0, -360, 360, nullptr, "g_cam"); add("pitch", "Pitch", 'd', 0, -89, 89, nullptr, "g_cam"); add("roll", "Roll", 'd', 0, -180, 180, nullptr, "g_cam");
+    add("g_cam", "Camera", 'g'); add("cmode", "Camera mode", 'c', 0, 0, 0, "Orbit (auto-framed)|Look at target|Free (yaw / pitch)", "g_cam");
+    add("az", "Orbit: turn (deg)", 'd', 30, -720, 720, nullptr, "g_cam"); add("el", "Orbit: height angle (deg)", 'd', 15, -89, 89, nullptr, "g_cam");
+    add("dist", "Orbit: distance (1 = scene radius)", 'd', 0.6, 0.02, 3, nullptr, "g_cam"); vec3("oofs", "Orbit: move centre", "g_cam", 0, 0, 0, -50, 50);
+    vec3("cpos", "Look at: position", "g_cam", 0, 1.5, 5); vec3("ctgt", "Look at: target", "g_cam", 0, 1, 0);
+    add("yaw", "Free: yaw", 'd', 0, -360, 360, nullptr, "g_cam"); add("pitch", "Free: pitch", 'd', 0, -89, 89, nullptr, "g_cam"); add("roll", "Roll", 'd', 0, -180, 180, nullptr, "g_cam");
     add("fov", "Field of view", 'd', 60, 10, 140, nullptr, "g_cam", true);
     add("splatonly", "Splat only (no source behind)", 'b', 0, 0, 0, nullptr, "g_cam");
     std::string st = join(STATIC_NAMES, N_STATIC), rv = join(REVEAL_NAMES, N_REVEAL), rp = join(RAMP_NAMES, N_RAMP);
@@ -137,7 +140,7 @@ struct Inst {
     OfxImageEffectHandle effect = nullptr;
     std::map<std::string, OfxParamHandle> h;
     std::mutex mu;
-    std::shared_ptr<Shared> file; std::string worldKey; Splat world;
+    std::shared_ptr<Shared> file; std::string worldKey; Splat world; float ctr[3] = {0, 1, 0}; float rad = 5;
     RelightCache* rc = relight_new(); std::string litKey; Splat lit; bool litOK = false;
     ~Inst() { relight_free(rc); }
 };
@@ -200,7 +203,9 @@ static OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs
         else {
             Model m; m.orient = getI(I, "orient", t); getV3(I, "mrot", t, m.rot); m.scale = (float)getD(I, "mscale", t); getV3(I, "mpos", t, m.pos);
             char wk[300]; snprintf(wk, sizeof wk, "%p|%d|%.3f,%.3f,%.3f|%.4f|%.3f,%.3f,%.3f", (void*)file.get(), m.orient, m.rot[0], m.rot[1], m.rot[2], m.scale, m.pos[0], m.pos[1], m.pos[2]);
-            if (I->worldKey != wk) { I->world = to_world(file->rest, m); I->worldKey = wk; I->litOK = false; relight_invalidate_geometry(I->rc); }
+            if (I->worldKey != wk) { I->world = to_world(file->rest, m); I->worldKey = wk;
+                { size_t st = std::max<size_t>(1, I->world.n / 100000); for (int k = 0; k < 3; k++) { std::vector<float> v; for (size_t i = 0; i < I->world.n; i += st) v.push_back(I->world.P[3 * i + k]);
+                    std::sort(v.begin(), v.end()); float lo = v[v.size() / 20], hi = v[v.size() - 1 - v.size() / 20]; I->ctr[k] = 0.5f * (lo + hi); I->rad = k == 0 ? 0 : I->rad; I->rad = std::max(I->rad, 0.5f * (hi - lo)); } I->rad = std::max(I->rad, 0.5f); } I->litOK = false; relight_invalidate_geometry(I->rc); }
             // --- relight (rest state, cached)
             const Splat* base = &I->world;
             if (getI(I, "rl", t)) {
@@ -238,7 +243,10 @@ static OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs
                 tmp = *base; apply_effect(tmp, fp); use = &tmp;
             }
             // --- camera and draw
-            Camera cam; cam.look_at = getI(I, "cmode", t) == 0; getV3(I, "cpos", t, cam.pos); getV3(I, "ctgt", t, cam.target);
+            Camera cam; int cm = getI(I, "cmode", t); cam.look_at = cm != 2; getV3(I, "cpos", t, cam.pos); getV3(I, "ctgt", t, cam.target);
+            if (cm == 0) { float of[3]; getV3(I, "oofs", t, of); float az = (float)getD(I, "az", t) * 3.14159265f / 180.f, el = (float)getD(I, "el", t) * 3.14159265f / 180.f, d = (float)getD(I, "dist", t) * I->rad;
+                for (int k = 0; k < 3; k++) cam.target[k] = I->ctr[k] + of[k];
+                cam.pos[0] = cam.target[0] + std::sin(az) * std::cos(el) * d; cam.pos[1] = cam.target[1] + std::sin(el) * d; cam.pos[2] = cam.target[2] + std::cos(az) * std::cos(el) * d; }
             cam.yaw = (float)getD(I, "yaw", t); cam.pitch = (float)getD(I, "pitch", t); cam.roll = (float)getD(I, "roll", t); cam.fov = (float)getD(I, "fov", t);
             render(*use, cam, W, H, (float)getD(I, "ssize", t), img);
         }
@@ -313,7 +321,7 @@ static OfxStatus pluginMain(const char* action, const void* handle, OfxPropertyS
     return kOfxStatReplyDefault;
 }
 static void setHost(OfxHost* h) { gHost = h; }
-static OfxPlugin plugin = {kOfxImageEffectPluginApi, 1, "com.nassau.viztus.splats", 1, 0, setHost, pluginMain};
+static OfxPlugin plugin = {kOfxImageEffectPluginApi, 1, "com.nassau.viztus.splats", 1, 1, setHost, pluginMain};
 extern "C" {
 #if defined(_WIN32)
 __declspec(dllexport)
