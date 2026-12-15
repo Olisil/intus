@@ -15,7 +15,7 @@ import numpy as np
 from bpy.props import BoolProperty, CollectionProperty, IntProperty, StringProperty
 from bpy.types import AddonPreferences, Operator, Panel, PropertyGroup, UIList
 
-from . import sog, splatfx
+from . import resolve, sog, splatfx
 
 DEFAULT_API = "https://cloud.viztus.com/app/api/addon"
 STUDIO_URL = "https://probe.nassau.se/app/studio/blender"
@@ -23,7 +23,7 @@ UA = "ViztusBlender/0.4 (+https://www.viztus.com)"
 bl_info = {
     "name": "Viztus",
     "author": "Nassau AB",
-    "version": (0, 4, 4),
+    "version": (0, 5, 0),
     "blender": (5, 3, 0),
     "location": "3D Viewport → Sidebar (N) → Viztus",
     "description": "Bring your Viztus tours into Blender",
@@ -670,12 +670,14 @@ def register():
     wm.viztus_user = StringProperty()
     wm.viztus_loaded = BoolProperty(default=False)
     splatfx.register()
+    resolve.register()
     bpy.app.timers.register(_auto_check, first_interval=2.0)
 
 
 def unregister():
     if bpy.app.timers.is_registered(_auto_check):
         bpy.app.timers.unregister(_auto_check)
+    resolve.unregister()
     splatfx.unregister()
     wm = bpy.types.WindowManager
     for a in ("viztus_tours", "viztus_index", "viztus_user", "viztus_loaded"):
