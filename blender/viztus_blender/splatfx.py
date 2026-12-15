@@ -5,6 +5,7 @@ at every change and every frame. So it can be keyframed, scrubbed, rendered, rem
 baked (keeps what you see). A morph makes a new object that holds both splats and blends them.
 The effects are made by this add-on while it is enabled: bake them, or render with the add-on on."""
 import math
+import time
 
 import bpy
 import numpy as np
@@ -197,6 +198,7 @@ class VZ_RL(PropertyGroup):
     ambient_color: FloatVectorProperty(name="Ambient colour", subtype="COLOR", size=3, default=(0.8, 0.88, 1.0), min=0.0, max=1.0, update=_upd_rl)
     exposure: FloatProperty(name="Exposure", default=0.0, min=-6.0, max=6.0, update=_upd_rl, description="In stops")
     wrap: FloatProperty(name="Soft light", default=0.15, min=0.0, max=1.0, subtype="FACTOR", update=_upd_rl, description="Lets light wrap round edges, so surfaces facing away are not dead dark")
+    live: BoolProperty(name="Follow the lights", default=True, update=_upd_rl, description="Update the lighting when a light is moved, changed, hidden or deleted. Turns itself off if that is too slow for this splat")
     shadows: BoolProperty(name="Shadows", default=True, update=_upd_rl)
     density: FloatProperty(name="Shadow density", default=1.0, min=0.0, max=8.0, update=_upd_rl, description="How strongly splats block light. Lower it if dense scans get dark patches")
     softness: IntProperty(name="Softness", default=1, min=0, max=4, update=_upd_rl, description="Blurs the shadows. Raise it if lit splats look grainy")
@@ -222,6 +224,73 @@ def scene_lights(scn):
     return out
 
 
+def _ckey(l, lights):
+    return repr([(L_["type"], tuple(np.round(L_.get("dir", L_.get("pos", (0, 0, 0))), 3)), tuple(np.round(L_["color"], 3)),
+                  round(L_.get("cone", 0), 3)) for L_ in lights]) + repr((float(l.ambient), tuple(np.round(l.ambient_color, 3)), l.exposure, l.wrap, l.shadows, l.response))
+
+
+def _rl_dirty(o):
+    """Has anything the lighting depends on changed since it was last worked out?"""
+    c = _rl.get(o.name)
+    if not c:
+        return True
+    l = o.viztus_light
+    gkey = (QUALITY.get(l.quality, 112), round(l.density, 3), l.softness, len(c["Pw"]), tuple(np.round(np.array(o.matrix_world).ravel(), 4)))
+    return c["gkey"] != gkey or c["ckey"] != _ckey(l, scene_lights(bpy.context.scene))
+
+
+_live_pending = False
+_light_sig = None
+_live_msg = {}
+
+
+def _live_tick():
+    global _live_pending
+    _live_pending = False
+    for o in list(bpy.data.objects):
+        if o.type == "POINTCLOUD" and o.viztus_light.enabled and o.viztus_light.live and _rl_dirty(o):
+            t = time.time()
+            try:
+                evaluate(o)
+            except Exception as e:  # noqa: BLE001
+                print("Viztus relight:", e)
+            if time.time() - t > 2.5:               # too heavy to follow a light while it is dragged
+                _live_msg[o.name] = True
+                o.viztus_light.live = False
+    return None
+
+
+@persistent
+def on_depsgraph(scene, depsgraph):
+    """A light moved, changed, was hidden or deleted? Then work the lighting out again, a moment later (so a drag is not one update per pixel)."""
+    global _live_pending, _light_sig
+    if _live_pending or _busy:
+        return
+    sig = tuple(sorted(ob.name for ob in scene.objects if ob.type == "LIGHT" and not (ob.hide_render or ob.hide_viewport or ob.hide_get())))
+    if sig != _light_sig:                  # a light was hidden, shown, added or deleted
+        _light_sig = sig
+        _live_pending = True
+        bpy.app.timers.register(_live_tick, first_interval=0.3)
+        return
+    for u in depsgraph.updates:
+        i = u.id
+        if isinstance(i, bpy.types.Light) or (isinstance(i, bpy.types.Object) and (i.type == "LIGHT" or (i.type == "POINTCLOUD" and u.is_updated_transform))):
+            _live_pending = True
+            bpy.app.timers.register(_live_tick, first_interval=0.3)
+            return
+
+
+def relight_target(context):
+    """The splat the Relight panel is about: the active one, or else the one that already has relight on."""
+    o = context.active_object
+    if is_splat(o) and o.viztus_fx.kind != "MORPH":
+        return o
+    for ob in context.scene.objects:
+        if ob.type == "POINTCLOUD" and ob.viztus_light.enabled:
+            return ob
+    return None
+
+
 def relit_colours(o, rest):
     """The splat's colours lit by the scene. The geometry (normals, shadow grid) and each light's shadows are kept between calls."""
     l = o.viztus_light
@@ -237,8 +306,7 @@ def relit_colours(o, rest):
     lights = scene_lights(bpy.context.scene)
     prm = {"ambient": np.array(l.ambient_color, np.float32) * l.ambient, "exposure": l.exposure, "wrap": l.wrap, "shadows": l.shadows,
            "response": l.response, "soft": l.softness}
-    ckey = repr([(L_["type"], tuple(np.round(L_.get("dir", L_.get("pos", (0, 0, 0))), 3)), tuple(np.round(L_["color"], 3)),
-                  round(L_.get("cone", 0), 3)) for L_ in lights]) + repr((float(l.ambient), tuple(np.round(l.ambient_color, 3)), l.exposure, l.wrap, l.shadows, l.response))
+    ckey = _ckey(l, lights)
     if c["ckey"] != ckey:
         if len(c["T"]) > 24:
             c["T"].clear()
@@ -482,7 +550,7 @@ class VZ_OT_relight_update(Operator):
     bl_description = "Work out the light again (after moving a light or the splat)"
 
     def execute(self, context):
-        o = context.active_object
+        o = relight_target(context)
         if o and o.viztus_light.enabled:
             _rl.pop(o.name, None)
             evaluate(o)
@@ -496,7 +564,7 @@ class VZ_OT_relight_remove(Operator):
     bake: BoolProperty(default=False)
 
     def execute(self, context):
-        o = context.active_object
+        o = relight_target(context)
         if not o or not o.viztus_light.enabled:
             return {"CANCELLED"}
         if o.viztus_fx.enabled and not self.bake:          # the effect stays
@@ -512,23 +580,20 @@ class VZ_OT_relight_remove(Operator):
 class VZ_OT_add_light(Operator):
     bl_idname = "viztus.add_light"
     bl_label = "Add a lamp"
-    bl_description = "Add a lamp in the middle of the splat, high up. Move it where the light should come from"
+    bl_description = "Add a lamp a metre above where you are looking (the pivot of the 3D view). Move it where the light should come from"
 
     def execute(self, context):
-        o = context.active_object
-        P = world_arrays(o, read(o.data))[0] if is_splat(o) else np.zeros((1, 3), np.float32)
-        lo, hi = np.percentile(P, 2, axis=0), np.percentile(P, 98, axis=0)
-        ext = float(np.max(hi - lo))
         ld = bpy.data.lights.new("Viztus lamp", "POINT")
-        ld.energy = 1.5 * 4 * math.pi ** 2 * (ext / 3.0) ** 2          # about as bright as the capture, a third of the room away
+        ld.energy = 400.0                                              # about as bright as the capture, 3 m away
         ld.shadow_soft_size = 0.1
         ob = bpy.data.objects.new("Viztus lamp", ld)
-        ob.location = ((lo + hi) * 0.5 + np.array([0, 0, (hi - lo)[2] * 0.25])).tolist()
         rv = context.region_data
-        if rv is not None:                  # better: right in front of where you are looking now
-            inv = rv.view_matrix.inverted()
-            fwd = -inv.col[2].xyz.normalized()
-            ob.location = inv.translation + fwd * 1.5
+        tgt = relight_target(context)
+        if rv is not None:
+            ob.location = rv.view_location + __import__("mathutils").Vector((0, 0, 1.0))
+        elif tgt is not None:
+            P = world_arrays(tgt, read(tgt.data))[0]
+            ob.location = tuple(np.median(P, axis=0) + np.array([0, 0, 1.0]))
         context.collection.objects.link(ob)
         return {"FINISHED"}
 
@@ -642,11 +707,13 @@ class VZ_PT_relight(Panel):
 
     def draw(self, context):
         lay = self.layout
-        o = context.active_object
-        if not is_splat(o) or o.viztus_fx.kind == "MORPH":
+        o = relight_target(context)
+        if o is None:
             lay.label(text=L("Select a splat to light it.", "Markera en splat för att ljussätta den."), icon="INFO")
             return
         l = o.viztus_light
+        if l.enabled and o != context.active_object:
+            lay.label(text=o.name, icon="POINTCLOUD_DATA")
         n = len(scene_lights(context.scene))
         if not l.enabled:
             lay.label(text=L("Lights and shadows on a scan.", "Ljus och skuggor på en skanning."))
@@ -669,6 +736,9 @@ class VZ_PT_relight(Panel):
             col.prop(l, "density")
             col.prop(l, "softness")
             col.prop(l, "quality")
+        col.prop(l, "live", toggle=True)
+        if _live_msg.pop(o.name, False):
+            col.label(text=L("Too heavy to follow live: use Update.", "För tungt för live: använd Update."), icon="ERROR")
         col.operator("viztus.relight_update", icon="FILE_REFRESH")
         row = lay.row(align=True)
         row.operator("viztus.relight_remove", text=L("Remove", "Ta bort"), icon="X").bake = False
@@ -782,9 +852,13 @@ def register():
             h.append(on_frame)
     if on_load not in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.append(on_load)
+    if on_depsgraph not in bpy.app.handlers.depsgraph_update_post:
+        bpy.app.handlers.depsgraph_update_post.append(on_depsgraph)
 
 
 def unregister():
+    if on_depsgraph in bpy.app.handlers.depsgraph_update_post:
+        bpy.app.handlers.depsgraph_update_post.remove(on_depsgraph)
     for h in (bpy.app.handlers.frame_change_post, bpy.app.handlers.render_pre, bpy.app.handlers.load_post):
         for fn in (on_frame, on_load):
             if fn in h:
