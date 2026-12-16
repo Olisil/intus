@@ -8,6 +8,7 @@
 #include <cstring>
 #include <deque>
 #include <map>
+#include <unordered_map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -35,7 +36,7 @@ static void logf_(const char* fmt, ...) {
 
 // ------------------------------------------------------------------------- parameter table
 struct PD { const char* name; const char* label; char type; double def, mn, mx; const char* opts; const char* group; bool hard; };
-// types: g group, d double, i int, b bool, c choice, r rgb, s file path
+// types: p 2D on-screen point, g group, d double, i int, b bool, c choice, r rgb, s file path
 #define NL(n) 
 static std::vector<PD> g_pd;
 static void add(const char* name, const char* label, char type, double def = 0, double mn = 0, double mx = 1, const char* opts = nullptr, const char* group = nullptr, bool hard = false) { g_pd.push_back({name, label, type, def, mn, mx, opts, group, hard}); }
@@ -53,10 +54,11 @@ static void build_table() {
     add("g_file", "Splat file", 'g'); add("file", "PLY file", 's', 0, 0, 0, nullptr, "g_file");
     add("orient", "Orientation", 'c', 0, 0, 0, "Viztus / Y up|3DGS / Y down (COLMAP)|Z up (Blender)", "g_file");
     vec3("mrot", "Rotate", "g_file", 0, 0, 0, -360, 360); add("mscale", "Scale", 'd', 1, 0.01, 100, nullptr, "g_file"); vec3("mpos", "Move", "g_file", 0, 0, 0);
-    add("ssize", "Splat size", 'd', 1, 0.2, 3, nullptr, "g_file");
-    add("maxsz", "Hide splats larger than (m, 0 = off)", 'd', 0.1, 0, 2, nullptr, "g_file");
-    add("minop", "Hide splats below opacity", 'd', 0.25, 0, 1, nullptr, "g_file");
-    add("g_cam", "Camera", 'g'); add("cmode", "Camera mode", 'c', 3, 0, 0, "Orbit (auto-framed)|Look at target|Free (yaw / pitch)|Inside (auto, yaw / pitch)", "g_cam");
+    add("ssize", "Splat size", 'd', 0.7, 0.2, 3, nullptr, "g_file");
+    add("maxsz", "Hide splats larger than (m, 0 = off)", 'd', 0.05, 0, 2, nullptr, "g_file");
+    add("minop", "Hide splats below opacity", 'd', 0.4, 0, 1, nullptr, "g_file");
+    add("clean", "Experimental: keep dense-surface big splats (max 0.3 m, opacity 0.7)", 'b', 0, 0, 0, nullptr, "g_file");
+    add("g_cam", "Camera", 'g'); add("aimpt", "Aim (drag in viewer)", 'p', 0, 0, 0, nullptr, "g_cam"); add("movept", "Move (drag in viewer)", 'p', 0, 0, 0, nullptr, "g_cam"); add("cmode", "Camera mode", 'c', 3, 0, 0, "Orbit (auto-framed)|Look at target|Free (yaw / pitch)|Inside (auto, yaw / pitch)", "g_cam");
     add("az", "Orbit: turn (deg)", 'd', 30, -720, 720, nullptr, "g_cam"); add("el", "Orbit: height angle (deg)", 'd', 15, -89, 89, nullptr, "g_cam");
     add("dist", "Orbit: distance (1 = scene radius)", 'd', 0.6, 0.02, 3, nullptr, "g_cam"); vec3("oofs", "Orbit: move centre", "g_cam", 0, 0, 0, -50, 50);
     vec3("cpos", "Look at: position", "g_cam", 0, 1.5, 5); vec3("ctgt", "Look at: target", "g_cam", 0, 1, 0);
@@ -109,7 +111,7 @@ static OfxStatus describeParams(OfxImageEffectHandle effect) {
     for (const PD& d : g_pd) {
         OfxPropertySetHandle p;
         const char* type = d.type == 'g' ? kOfxParamTypeGroup : d.type == 'd' ? kOfxParamTypeDouble : d.type == 'i' ? kOfxParamTypeInteger : d.type == 'b' ? kOfxParamTypeBoolean
-                         : d.type == 'c' ? kOfxParamTypeChoice : d.type == 'r' ? kOfxParamTypeRGB : kOfxParamTypeString;
+                         : d.type == 'p' ? kOfxParamTypeDouble2D : d.type == 'c' ? kOfxParamTypeChoice : d.type == 'r' ? kOfxParamTypeRGB : kOfxParamTypeString;
         if (gParam->paramDefine(ps, type, d.name, &p) != kOfxStatOK) continue;
         gProp->propSetString(p, kOfxPropLabel, 0, d.label);
         if (d.group) gProp->propSetString(p, kOfxParamPropParent, 0, d.group);
@@ -118,6 +120,8 @@ static OfxStatus describeParams(OfxImageEffectHandle effect) {
             case 'd': gProp->propSetDouble(p, kOfxParamPropDefault, 0, d.def);
                 if (d.hard) { gProp->propSetDouble(p, kOfxParamPropMin, 0, d.mn); gProp->propSetDouble(p, kOfxParamPropMax, 0, d.mx); }
                 gProp->propSetDouble(p, kOfxParamPropDisplayMin, 0, d.mn); gProp->propSetDouble(p, kOfxParamPropDisplayMax, 0, d.mx); break;
+            case 'p': gProp->propSetString(p, kOfxParamPropDoubleType, 0, kOfxParamDoubleTypeXYAbsolute); gProp->propSetString(p, kOfxParamPropDefaultCoordinateSystem, 0, kOfxParamCoordinatesNormalised); gProp->propSetDouble(p, kOfxParamPropDefault, 0, 0.5); gProp->propSetDouble(p, kOfxParamPropDefault, 1, 0.5);
+                gProp->propSetDouble(p, kOfxParamPropDisplayMin, 0, 0.0); gProp->propSetDouble(p, kOfxParamPropDisplayMin, 1, 0.0); gProp->propSetDouble(p, kOfxParamPropDisplayMax, 0, 1.0); gProp->propSetDouble(p, kOfxParamPropDisplayMax, 1, 1.0); break;
             case 'i': gProp->propSetInt(p, kOfxParamPropDefault, 0, (int)d.def); gProp->propSetInt(p, kOfxParamPropMin, 0, (int)d.mn); gProp->propSetInt(p, kOfxParamPropMax, 0, (int)d.mx);
                 gProp->propSetInt(p, kOfxParamPropDisplayMin, 0, (int)d.mn); gProp->propSetInt(p, kOfxParamPropDisplayMax, 0, (int)d.mx); break;
             case 'b': gProp->propSetInt(p, kOfxParamPropDefault, 0, (int)d.def); break;
@@ -148,6 +152,7 @@ struct Inst {
 };
 
 static double getD(Inst* I, const char* n, double t) { double v = 0; gParam->paramGetValueAtTime(I->h[n], t, &v); return v; }
+static void getP(Inst* I, const char* n, double t, double& x, double& y) { x = 0.5; y = 0.5; gParam->paramGetValueAtTime(I->h[n], t, &x, &y); }
 static int getI(Inst* I, const char* n, double t) { int v = 0; gParam->paramGetValueAtTime(I->h[n], t, &v); return v; }
 static void getRGB(Inst* I, const char* n, double t, float out[3]) { double r = 1, g = 1, b = 1; gParam->paramGetValueAtTime(I->h[n], t, &r, &g, &b); out[0] = (float)r; out[1] = (float)g; out[2] = (float)b; }
 static void getV3(Inst* I, const std::string& base, double t, float out[3]) { for (int i = 0; i < 3; i++) out[i] = (float)getD(I, (base + "_" + (char)('x' + i)).c_str(), t); }
@@ -205,9 +210,21 @@ static OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs
         else {
             float maxsz = (float)getD(I, "maxsz", t), minop = (float)getD(I, "minop", t);
             Model m; m.orient = getI(I, "orient", t); getV3(I, "mrot", t, m.rot); m.scale = (float)getD(I, "mscale", t); getV3(I, "mpos", t, m.pos);
-            char wk[300]; snprintf(wk, sizeof wk, "%p|%d|%.3f,%.3f,%.3f|%.4f|%.3f,%.3f,%.3f|%.3f|%.3f", (void*)file.get(), m.orient, m.rot[0], m.rot[1], m.rot[2], m.scale, m.pos[0], m.pos[1], m.pos[2], maxsz, minop);
+            char wk[300]; snprintf(wk, sizeof wk, "%p|%d|%.3f,%.3f,%.3f|%.4f|%.3f,%.3f,%.3f|%.3f|%.3f|%d", (void*)file.get(), m.orient, m.rot[0], m.rot[1], m.rot[2], m.scale, m.pos[0], m.pos[1], m.pos[2], maxsz, minop, getI(I, "clean", t));
             if (I->worldKey != wk) { I->world = to_world(file->rest, m); I->worldKey = wk;
-                { std::vector<uint8_t> kp(I->world.n); float lim = maxsz > 0 ? maxsz * m.scale : 1e9f; for (size_t i = 0; i < I->world.n; i++) { float mx = std::max(I->world.S[3 * i], std::max(I->world.S[3 * i + 1], I->world.S[3 * i + 2])); kp[i] = (mx <= lim && I->world.A[i] >= minop) ? 1 : 0; } I->world.keep(kp); }
+                { const Splat& W_ = I->world; std::vector<uint8_t> kp(W_.n); float lim = maxsz > 0 ? maxsz * m.scale : 1e9f; bool clean = getI(I, "clean", t) != 0 && maxsz > 0;
+                  std::vector<float> mxs(W_.n); for (size_t i = 0; i < W_.n; i++) mxs[i] = std::max(W_.S[3 * i], std::max(W_.S[3 * i + 1], W_.S[3 * i + 2]));
+                  std::unordered_map<uint64_t, uint32_t> grid; const float cs = 0.1f * m.scale;
+                  auto key = [&](int x, int y, int z) { return ((uint64_t)(uint32_t)(x + 100000) << 42) ^ ((uint64_t)(uint32_t)(y + 100000) << 21) ^ (uint64_t)(uint32_t)(z + 100000); };
+                  auto cell = [&](size_t i, int c[3]) { for (int k = 0; k < 3; k++) c[k] = (int)std::floor(W_.P[3 * i + k] / cs); };
+                  if (clean) { grid.reserve(W_.n / 2); for (size_t i = 0; i < W_.n; i++) if (mxs[i] <= lim && W_.A[i] >= minop) { int c[3]; cell(i, c); grid[key(c[0], c[1], c[2])]++; } }
+                  for (size_t i = 0; i < W_.n; i++) {
+                      if (W_.A[i] < minop) { kp[i] = 0; continue; }
+                      if (mxs[i] <= lim) { kp[i] = 1; continue; }
+                      if (!clean || (mxs[i] > 0.3f * m.scale || W_.A[i] < 0.7f)) { kp[i] = clean ? 0 : (maxsz > 0 ? 0 : 1); continue; }
+                      int c[3]; cell(i, c); uint32_t n = 0; for (int a = -1; a <= 1; a++) for (int b = -1; b <= 1; b++) for (int d = -1; d <= 1; d++) { auto it = grid.find(key(c[0] + a, c[1] + b, c[2] + d)); if (it != grid.end()) n += it->second; }
+                      kp[i] = n >= 40 ? 1 : 0; }
+                  I->world.keep(kp); }
                 I->haveEye = find_eye(I->world, I->eye);
                 { size_t st = std::max<size_t>(1, I->world.n / 100000); for (int k = 0; k < 3; k++) { std::vector<float> v; for (size_t i = 0; i < I->world.n; i += st) v.push_back(I->world.P[3 * i + k]);
                     std::sort(v.begin(), v.end()); float lo = v[v.size() / 20], hi = v[v.size() - 1 - v.size() / 20]; I->ctr[k] = 0.5f * (lo + hi); I->rad = k == 0 ? 0 : I->rad; I->rad = std::max(I->rad, 0.5f * (hi - lo)); } I->rad = std::max(I->rad, 0.5f); } I->litOK = false; relight_invalidate_geometry(I->rc); }
@@ -253,7 +270,13 @@ static OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs
                 for (int k = 0; k < 3; k++) cam.target[k] = I->ctr[k] + of[k];
                 cam.pos[0] = cam.target[0] + std::sin(az) * std::cos(el) * d; cam.pos[1] = cam.target[1] + std::sin(el) * d; cam.pos[2] = cam.target[2] + std::cos(az) * std::cos(el) * d; }
             if (cm == 3) { for (int k = 0; k < 3; k++) cam.pos[k] = I->eye[k]; }
-            cam.yaw = (float)getD(I, "yaw", t); cam.pitch = (float)getD(I, "pitch", t); cam.roll = (float)getD(I, "roll", t); cam.fov = (float)getD(I, "fov", t);
+            double ax_, ay_, mx_, my_; getP(I, "aimpt", t, ax_, ay_); getP(I, "movept", t, mx_, my_);
+            float dyaw = (float)((ax_ - 0.5) * 360.0), dpit = (float)((ay_ - 0.5) * 180.0), mvx = (float)((mx_ - 0.5) * 20.0), mvz = (float)(-(my_ - 0.5) * 20.0);
+            if (cm == 0) { cam.pos[0] += mvx; cam.pos[2] += mvz; cam.target[0] += mvx; cam.target[2] += mvz; { float dx = cam.pos[0] - cam.target[0], dy = cam.pos[1] - cam.target[1], dz = cam.pos[2] - cam.target[2]; float d = std::sqrt(dx * dx + dy * dy + dz * dz); float az = std::atan2(dx, dz) + dyaw * 3.14159265f / 180.f, el = std::asin(std::max(-1.f, std::min(1.f, dy / std::max(d, 1e-6f)))) + dpit * 3.14159265f / 180.f; el = std::max(-1.5f, std::min(1.5f, el));
+                cam.pos[0] = cam.target[0] + std::sin(az) * std::cos(el) * d; cam.pos[1] = cam.target[1] + std::sin(el) * d; cam.pos[2] = cam.target[2] + std::cos(az) * std::cos(el) * d; } }
+            else if (cm == 1) { cam.pos[0] += mvx; cam.pos[2] += mvz; cam.target[0] += mvx; cam.target[2] += mvz; }
+            else { cam.pos[0] += mvx; cam.pos[2] += mvz; }
+            cam.yaw = (float)getD(I, "yaw", t) + (cm >= 2 ? dyaw : 0.f); cam.pitch = std::max(-89.f, std::min(89.f, (float)getD(I, "pitch", t) + (cm >= 2 ? dpit : 0.f))); cam.roll = (float)getD(I, "roll", t); cam.fov = (float)getD(I, "fov", t);
             render(*use, cam, W, H, (float)getD(I, "ssize", t), img);
         }
     }
@@ -327,7 +350,7 @@ static OfxStatus pluginMain(const char* action, const void* handle, OfxPropertyS
     return kOfxStatReplyDefault;
 }
 static void setHost(OfxHost* h) { gHost = h; }
-static OfxPlugin plugin = {kOfxImageEffectPluginApi, 1, "com.nassau.viztus.splats", 1, 2, setHost, pluginMain};
+static OfxPlugin plugin = {kOfxImageEffectPluginApi, 1, "com.nassau.viztus.splats", 1, 3, setHost, pluginMain};
 extern "C" {
 #if defined(_WIN32)
 __declspec(dllexport)
