@@ -7,7 +7,11 @@
   'use strict';
   var KEY = 'viztus-lang';
   var path = location.pathname.replace(/\/+$/, '');
-  var lang = path === '/en' ? 'en' : 'sv';
+  /* Legal pages exist in both languages under different slugs; map each to its counterpart. */
+  var PAIR = { '/integritet': ['sv', '/integritet', '/privacy'], '/villkor': ['sv', '/villkor', '/terms'],
+               '/privacy': ['en', '/integritet', '/privacy'], '/terms': ['en', '/villkor', '/terms'] };
+  var pair = PAIR[path] || null;
+  var lang = pair ? pair[0] : (path === '/en' ? 'en' : 'sv');
   var root = document.documentElement;
   root.lang = lang;
 
@@ -53,8 +57,8 @@
     if (!document.querySelector('.vz-lang')) {
       var box = document.createElement('div');
       box.className = 'vz-lang'; box.setAttribute('role', 'group'); box.setAttribute('aria-label', lang === 'en' ? 'Language' : 'Språk');
-      box.appendChild(mk('sv', 'SV', '/?lang=sv', 'Svenska'));
-      box.appendChild(mk('en', 'EN', '/en', 'English'));
+      box.appendChild(mk('sv', 'SV', pair ? pair[1] : '/?lang=sv', 'Svenska'));
+      box.appendChild(mk('en', 'EN', pair ? pair[2] : '/en', 'English'));
       var t = document.querySelector('[data-theme-toggle]');
       if (t && t.parentNode) t.parentNode.insertBefore(box, t);
       else { box.classList.add('vz-lang-float'); document.body.appendChild(box); }
