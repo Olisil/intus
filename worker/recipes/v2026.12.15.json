@@ -1,0 +1,142 @@
+{
+  "spirula": "v2026.12.15",
+  "notes": [
+    "The Spirula command lines the worker runs for this version, mirroring the settings that gave the best Hemma dataset in Spirula Studio:",
+    "synchronized lenses, adaptive frame rate, blurry frames skipped, people masked with SAM 2.1 Base+ and Grounding DINO Tiny, depth and normals, then training.",
+    "{name} is filled in by worker.py; an item {?flag:text} is only used when that setting is on.",
+    "A new Spirula version gets its own copy of this file; check the flags against `spirula <tool> --help` of that version.",
+    "licences: Spirula asks before it loads SAM 2.1, Grounding DINO, RoMa v2 (with Meta's DINOv3 licence) and FlexGlue. Nassau accepted these for the service on 2026-11-27; the cloud has no window to click Accept in, so every step passes --accept-license.",
+    "--eval-lpips 0: the quality score after training would download ~800 MB of extra weights on every run; the tour does not use it.",
+    "Laid out and reconstructed as Spirula Studio does for a 360 video (see a Studio dataset's logs/prep_*.log): images/cam0 and images/cam1 with masks/cam0 and masks/cam1 beside them, `sfm auto <images> -o <dataset>` (input is the images folder, so masks are not taken for photos), --rig dual-fisheye=cam0,cam1, --camera-model thin-prism-fisheye, capture type individual (Studio's default).",
+    "After the people masks, `sam mask <images>` adds each 360 lens's dark border (Studio: 'cam0: border found -- 77% of the frame is kept'); it intersects with the masks already there. sam track numbers its masks; worker.py renames them to <frame>.png first.",
+    "2026.11.27: the same command lines as 2026.11.12, each checked against this version's own --help and argument parser (2026-12-07). Training now writes <run>.ply and <run>.tar straight into the run folder instead of step-*.ckpt/splat.ply; worker.py finds either.",
+    "Clear windows (2026-12-08): the seven training settings from --densify-loss-map-mode to --projective-depth-lr put the values of Spirula 2026.10.16 back for where new splats are placed and how weak ones are recycled. With this version's own defaults the view through windows and glass doors came out as a few large faint splats (milky glass); with these seven the Hemma test tour got clear windows and kept the quality indoors at High with depth and normals. Found by halving the full list of settings that changed between 2026.10.16 and 2026.11.12; the seven have not been narrowed further.",
+    "2026.12.15 (2026-12-22): copied from 2026.11.27 and checked flag by flag against this version's own binary. The only change: `--accept-license` no longer exists (sam mask/track, sfm, geometry and train all reject it), so the licences key is left out and worker.py then drops those items. Every other flag is accepted. NOT yet run end to end on a GPU: whether the models are fetched without acceptance, and the output file names of train, still need a test run."
+  ],
+  "steps": [
+    {
+      "step": "frames",
+      "for_each": "video",
+      "argv": [
+        "{spirula}",
+        "sam",
+        "extract",
+        "{input}",
+        "-o",
+        "{images}/{stem}",
+        "{?sync:--sync}",
+        "--skip",
+        "{skip}",
+        "{?adaptive:--adaptive}",
+        "{?skipBlurry:--blur-reject}",
+        "{?skipBlurry:8}",
+        "{?start:--start}",
+        "{?start:{start}}",
+        "{?end:--end}",
+        "{?end:{end}}"
+      ]
+    },
+    {
+      "step": "masks",
+      "when": "removePeople",
+      "for_each": "image_dir",
+      "argv": [
+        "{spirula}",
+        "sam",
+        "track",
+        "--model",
+        "{models}/sam2.1_hiera_base_plus_f16.ggml",
+        "--detector",
+        "gdino-tiny",
+        "--frames",
+        "{dir}",
+        "--out",
+        "{masks}/{rel}",
+        "--text",
+        "{removeText}",
+        "{?licences:--accept-license}",
+        "{?licences:{licences}}"
+      ]
+    },
+    {
+      "step": "masks",
+      "when": "has360",
+      "argv": [
+        "{spirula}",
+        "sam",
+        "mask",
+        "{images}",
+        "{?licences:--accept-license}",
+        "{?licences:{licences}}"
+      ]
+    },
+    {
+      "step": "cameras",
+      "argv": [
+        "{spirula}",
+        "sfm",
+        "auto",
+        "{images}",
+        "-o",
+        "{dataset}",
+        "--quality",
+        "high",
+        "{@videoRigs}",
+        "{?licences:--accept-license}",
+        "{?licences:{licences}}"
+      ]
+    },
+    {
+      "step": "depth",
+      "when": "depth",
+      "argv": [
+        "{spirula}",
+        "geometry",
+        "{dataset}",
+        "{?licences:--accept-license}",
+        "{?licences:{licences}}"
+      ]
+    },
+    {
+      "step": "training",
+      "argv": [
+        "{spirula}",
+        "train",
+        "--data",
+        "{dataset}",
+        "--cap-max",
+        "{splats}",
+        "--num-iterations",
+        "{steps}",
+        "--floater-suppression",
+        "{floaters}",
+        "--output-dir-prefix",
+        "{outputs}",
+        "--output-dir-name",
+        "run",
+        "--disable-viewer",
+        "1",
+        "--keep-viewer-alive",
+        "0",
+        "{?licences:--accept-license}",
+        "{?licences:{licences}}",
+        "--densify-loss-map-mode",
+        "ssim_cs",
+        "--densify-loss-map-power",
+        "4",
+        "--densify-score-power",
+        "0.4",
+        "--densify-accum-mode",
+        "avg",
+        "--dead-criterion",
+        "opacity",
+        "--noise-gate-peak-weight",
+        "0",
+        "--projective-depth-lr",
+        "0",
+        "--eval-lpips",
+        "0"
+      ]
+    }
+  ]
+}
