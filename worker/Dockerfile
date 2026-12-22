@@ -34,10 +34,13 @@ RUN M=/opt/cache/spirula-studio/models && mkdir -p $M && cd $M \
     && curl -fsSL -o grounding-dino-tiny.safetensors https://huggingface.co/IDEA-Research/grounding-dino-tiny/resolve/main/model.safetensors \
     && curl -fsSL -o bert-base-uncased-vocab.txt https://huggingface.co/IDEA-Research/grounding-dino-tiny/resolve/main/vocab.txt
 
-# RoMa v2 (MIT, with Meta's DINOv3 licence) for camera positions, depth and training; Spirula would fetch it on every cold start.
-# The licences are accepted for the service in recipes/<version>.json (--accept-license).
-RUN cd /opt/cache/spirula-studio/models \
-    && curl -fsSL -o romav2.0.1.pt https://github.com/Parskatt/RoMaV2/releases/download/v2.0.1/romav2.0.1.pt
+# RoMa v2 (MIT, with Meta's DINOv3 licence) for camera positions, depth and training in Spirula up to 2026.11.27; Spirula would
+# fetch it on every cold start. From 2026.12 the recipe uses no learned matcher, so the file is left out (it carries DINOv3 weights,
+# and the image is public). The licences are accepted for the service in recipes/<version>.json (--accept-license).
+RUN if [ "$(printf '%s\n' "${SPIRULA_VERSION#v}" 2026.12 | sort -V | head -1)" != "2026.12" ]; then \
+      cd /opt/cache/spirula-studio/models \
+      && curl -fsSL -o romav2.0.1.pt https://github.com/Parskatt/RoMaV2/releases/download/v2.0.1/romav2.0.1.pt; \
+    fi
 
 # splat-transform for SOG compression and the collision mesh (publish_tour.py prefers an installed one).
 # Pinned to the version whose SOG files the viewer's engine reads (format version 2); see tools/publish_tour.py.
